@@ -889,7 +889,11 @@ body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
    text, so it takes a full row of its own. */
 .card-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; }
 .card-row > .card { flex: 1 1 160px; min-width: 0; }
-.card-row > #card-tank { flex-basis: 100%; padding-right: 56px; }
+/* The tank card is the same size as the other stat cards; its icon row
+   holds the ⓘ and ↺ buttons, so the text below has the full width. */
+/* Every stat card puts its icon above the text, so the tank card can be the same
+   size as the others with its ⓘ and ↺ buttons on the icon row. */
+.card-row > .card { flex-direction: column; gap: 6px; }
 .card-body { min-width: 0; }
 .card-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #card-tank .card-sub { overflow-wrap: anywhere; }
@@ -916,7 +920,6 @@ body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
   /* Two stat cards per row: icon above the text so the value has the full width. */
   .card-row { gap: 12px; }
   .card-row > .card { flex-basis: 140px; flex-direction: column; gap: 6px; padding: 14px; }
-  .card-row > #card-tank { flex-direction: row; gap: 12px; padding-right: 52px; }
   .card-icon { font-size: 1.4rem; margin-top: 0; }
   .card-value { font-size: 1.3rem; }
   /* Weather readings: two per row instead of one tall card each. */
@@ -924,6 +927,8 @@ body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
   #weather-sensor-grid .detail-card { padding: 14px; }
   #weather-sensor-grid .sensor-reading-value { font-size: 1.15rem; }
   #weather-sensor-grid .detail-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  #sensor-grid .sensor-reading-card { padding: 14px; }
+  #sensor-grid .sensor-reading-value { font-size: 1.15rem; }
 }
 
 /* ── Hamburger menu: the sidebar is a slide-in drawer at every width ── */
@@ -976,9 +981,10 @@ body.menu-open { overflow: hidden; }
 }
 .info-btn:hover, .info-btn[aria-expanded="true"] { color: var(--info); border-color: var(--info); }
 .info-btn:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
-.detail-card-title .info-btn { margin-left: auto; }
-.card-row > #card-tank { padding-right: 92px; }
-.tank-info-btn { position: absolute; top: 12px; right: 50px; }
+.detail-card-title .tank-title-actions { display: flex; gap: 6px; margin-left: auto; }
+.tank-title-actions .refill-btn { position: static; }
+#card-tank .refill-btn { top: 14px; right: 12px; }
+.tank-info-btn { position: absolute; top: 14px; right: 46px; }
 .tank-status { color: var(--warning); font-weight: 600; }
 .info-popover {
   position: fixed; z-index: 400; width: min(300px, calc(100vw - 16px));
@@ -990,10 +996,6 @@ body.menu-open { overflow: hidden; }
 .info-popover p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .info-popover-title { font-weight: 700; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
 .info-popover-muted { color: var(--text-muted); font-size: .74rem; }
-@media (max-width: 480px) {
-  .card-row > #card-tank { padding-right: 88px; }
-}
-.tank-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 
 /* ── Login, register and onboarding: the dashboard's blue instead of green ──
    Every blue comes from --info (the dashboard accent: #42a5f5 dark, #1976d2 light).
@@ -1053,3 +1055,50 @@ body.menu-open { overflow: hidden; }
 .onboarding-footer { border-top-color: var(--auth-line); }
 .onboarding-footer > span { color: #8796ab; }
 /* Kept green on purpose: .garden-result.ok ("location found") is a success status. */
+
+/* Settings → Garden Zones: Edit / Remove per zone and the inline edit form */
+.settings-zone-buttons { display: flex; flex: none; gap: 4px; }
+.settings-zone-item.editing { display: block; }
+.settings-zone-edit { display: grid; gap: 10px; }
+.settings-zone-edit .zone-sheltered { white-space: normal; }
+.settings-zone-edit-actions { display: flex; gap: 8px; }
+.settings-zone-edit .loc-feedback:empty { display: none; }
+
+/* Top bar on a phone (full app with several gardens): keep it inside 375px. */
+.main { min-width: 0; }
+@media (max-width: 520px) {
+  .topbar { gap: 8px; padding: 12px 14px; }
+  .topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-actions { gap: 4px; min-width: 0; }
+  .garden-switcher > span { display: none; }
+  .garden-switcher select { max-width: 104px; }
+  /* With the garden switcher showing, the page title makes way (the menu names the page). */
+  .topbar:has(.garden-switcher:not(.hidden)) .topbar-title { display: none; }
+  .topbar:has(.garden-switcher:not(.hidden)) .topbar-actions { margin-left: auto; }
+}
+
+/* Whole-garden Rename / Remove (Profile garden cards and Settings) */
+.garden-actions { display: flex; flex-wrap: wrap; flex: none; gap: 4px; }
+.profile-garden-card > .garden-actions { flex-basis: 100%; justify-content: flex-end; }
+.garden-remove:not(:disabled) { color: var(--danger); }
+.garden-rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.garden-rename-form input { flex: 1 1 140px; min-width: 0; }
+.garden-rename-form .loc-feedback { flex-basis: 100%; }
+.garden-rename-form .loc-feedback:empty { display: none; }
+#settings-garden-list .settings-zone-item { flex-wrap: wrap; }
+/* While a garden is being renamed in Profile, the name area takes the full row. */
+.profile-garden-details:has(.garden-rename-form) { flex: 1 1 100%; }
+.profile-garden-card:has(.garden-rename-form) .profile-garden-status { margin-left: 0; }
+
+/* Add garden (Profile and Settings) */
+.add-garden-host { margin-top: 12px; }
+.add-garden-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.add-garden-form { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.add-garden-form .postcode-field { display: flex; gap: 6px; }
+.add-garden-form .postcode-field input { flex: 1; min-width: 0; }
+.add-garden-form .setup-garden-actions { margin-top: 0; }
+.add-garden-form .text-action { color: var(--accent); }
+.add-garden-form .garden-coordinate { color: var(--text-muted); font-size: .74rem; }
+.add-garden-form .garden-result:empty, .add-garden-form .loc-feedback:empty { display: none; }
+.add-garden-form .zone-edit-count { margin-left: 6px; font-weight: 500; color: var(--text-muted); font-size: .74rem; }
+.add-garden-form .garden-result { text-align: left; font-size: .76rem; }

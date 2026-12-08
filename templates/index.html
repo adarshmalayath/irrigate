@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🌿 Irrigate — Smart Garden</title>
-  <link rel="stylesheet" href="static/css/style.css?v=study-8" />
+  <link rel="stylesheet" href="static/css/style.css?v=study-11" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
@@ -387,6 +387,7 @@
     <div class="profile-gardens-section">
       <div class="profile-section-heading"><div><h3>Garden locations</h3><p>Saved places used for local weather and garden monitoring.</p></div><span class="profile-section-count" id="profile-garden-heading-count">0 locations</span></div>
       <div class="profile-garden-list" id="profile-gardens"></div>
+      <div class="add-garden-host full-only" id="profile-add-garden"></div>
     </div>
   </section>
 
@@ -427,6 +428,9 @@
 
       <div class="settings-card full-only" id="settings-zones-card">
         <div class="settings-card-title">🌱 Garden Zones</div>
+        <p class="settings-desc">Gardens · <span id="settings-gardens-count">0 gardens</span></p>
+        <ul class="settings-zone-list" id="settings-garden-list"></ul>
+        <div class="add-garden-host" id="settings-add-garden"></div>
         <p class="settings-desc">Zones in <strong id="settings-zones-garden">your garden</strong> · <span id="settings-zones-count">0 of 8 zones</span></p>
         <ul class="settings-zone-list" id="settings-zone-list"></ul>
         <form id="add-zone-form" class="add-zone-form" novalidate>
@@ -442,7 +446,7 @@
           <button class="btn btn-sm btn-primary" type="submit" id="add-zone-btn">＋ Add zone</button>
           <div class="loc-feedback" id="add-zone-feedback" role="status" aria-live="polite"></div>
         </form>
-        <button class="btn btn-sm btn-outline" type="button" id="edit-zones-profile-btn">Rename or edit zones in My Profile</button>
+        <button class="btn btn-sm btn-outline" type="button" id="edit-zones-profile-btn">Edit every zone in My Profile</button>
       </div>
 
       <div class="settings-card">
@@ -645,6 +649,6 @@
 <!-- Tank details popover, shared by the dashboard tank card and the Sensors page -->
 <div class="info-popover" id="tank-info-popover" role="tooltip" hidden></div>
 
-<script src="static/js/app.js?v=study-8"></script>
+<script src="static/js/app.js?v=study-11"></script>
 </body>
 </html>

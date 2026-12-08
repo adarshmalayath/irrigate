@@ -1,7 +1,19 @@
 # render.yaml — Render.com deployment config
 # https://render.com/docs/render-yaml
+#
+# Two web services run the same code from the same repository and branch:
+#   irrigate       — the usability-study site (STUDY_MODE=1): one "Back garden"
+#                    zone, Leicester location, no GPS, study account "Sam".
+#                    https://irrigate-v3dw.onrender.com
+#   irrigate-full  — the full app for normal use (STUDY_MODE=0): every garden and
+#                    zone, add/edit/remove zones, GPS geofence, location settings.
+# Both can share one Postgres database: set the same DATABASE_URL on each by hand.
+# Accounts and gardens are shared; the study site only shows one zone per garden
+# and never deletes the others. Each service allows its own URL for CORS and
+# Socket.IO automatically (RENDER_EXTERNAL_URL); add other sites with ALLOWED_ORIGINS.
 
 services:
+  # ── Usability-study site ──
   - type: web
     name: irrigate
     runtime: python
@@ -26,5 +38,31 @@ services:
         value: "1"           # 1 = usability-study build; set 0 for the full app
       - key: STUDY_PASSWORD
         sync: false          # Creates/refreshes the study account "Sam" on start-up when set
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+
+  # ── Full app for normal use ──
+  - type: web
+    name: irrigate-full
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --worker-class gthread --threads 100 --workers 1 --bind 0.0.0.0:$PORT --timeout 120
+    envVars:
+      - key: OPENWEATHER_API_KEY
+        sync: false          # Set in Render dashboard → Environment (same key as irrigate)
+      - key: SECRET_KEY
+        generateValue: true  # Its own key: logins are per site
+      - key: HOME_LAT
+        sync: false
+      - key: HOME_LON
+        sync: false
+      - key: HOME_POSTCODE
+        sync: false
+      - key: HOME_LABEL
+        sync: false
+      - key: DATABASE_URL
+        sync: false          # Set by hand to the same Postgres URL as irrigate to share accounts
+      - key: STUDY_MODE
+        value: "0"           # Full app; no STUDY_PASSWORD here (the study account is made by irrigate)
       - key: PYTHON_VERSION
         value: "3.11.9"

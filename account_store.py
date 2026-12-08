@@ -20,6 +20,10 @@ DEFAULT_ZONES = (
 )
 
 
+class DuplicateGardenNameError(ValueError):
+    """Another garden on the same account already has this name."""
+
+
 class DuplicateEmailError(ValueError):
     """An account with this email address already exists."""
 
@@ -179,6 +183,9 @@ class _Connection:
         return {r["name"] for r in rows}
 
 
+SCHEMA_LOCK_ID = 7215504   # any fixed number; identifies the schema-setup lock
+
+
 class AccountStore:
     def __init__(self, path: str, database_url: Optional[str] = None):
         """`database_url` (or the DATABASE_URL environment variable) selects
@@ -224,12 +231,20 @@ class AccountStore:
 
     def initialize(self):
         with self.connect() as conn:
+            if self.postgres:
+                # Two services sharing one database (study site + full app) may start
+                # together; "CREATE TABLE IF NOT EXISTS" can still collide in Postgres,
+                # so the second one waits here until the first has set up the schema.
+                conn.execute("SELECT pg_advisory_xact_lock(?)", (SCHEMA_LOCK_ID,))
             conn.executescript(POSTGRES_SCHEMA if self.postgres else SQLITE_SCHEMA)
             # Migration: per-zone plant and soil types were added later.
             columns = conn.table_columns("garden_zones")
             for column in ("plant_type", "soil_type"):
                 if column not in columns:
-                    conn.execute(f"ALTER TABLE garden_zones ADD COLUMN {column} TEXT")
+                    # IF NOT EXISTS (Postgres): two services sharing one database may
+                    # start at the same time and both run this migration.
+                    if_missing = "IF NOT EXISTS " if self.postgres else ""
+                    conn.execute(f"ALTER TABLE garden_zones ADD COLUMN {if_missing}{column} TEXT")
             self._seed_missing_zones(conn)
 
     @staticmethod
@@ -401,6 +416,75 @@ class AccountStore:
             conn.execute("DELETE FROM garden_zones WHERE garden_id = ?", (garden_id,))
             self._insert_zones(conn, garden_id, zones)
         return self.get_garden(user_id, garden_id)
+
+    def add_garden(self, user_id: int, garden: Dict[str, Any], max_gardens: int) -> Optional[Dict[str, Any]]:
+        """Add a garden (with its zones) to an account after onboarding.
+        Returns the new garden, or None when the account already has `max_gardens`.
+        Raises DuplicateGardenNameError if the account has a garden with that name
+        (case-insensitive)."""
+        with self.connect() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM gardens WHERE user_id = ?", (user_id,),
+            ).fetchone()["n"]
+            if count >= max_gardens:
+                return None
+            if conn.execute(
+                "SELECT 1 FROM gardens WHERE user_id = ? AND lower(name) = lower(?)", (user_id, garden["name"]),
+            ).fetchone():
+                raise DuplicateGardenNameError(garden["name"])
+            garden_id = conn.insert(
+                """INSERT INTO gardens
+                   (user_id, name, location_label, latitude, longitude, postcode, is_primary)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, garden["name"], garden["location_label"], garden["latitude"],
+                 garden["longitude"], garden.get("postcode", ""), 1 if count == 0 else 0),
+            )
+            self._insert_zones(conn, garden_id, garden["zones"])
+        return self.get_garden(user_id, garden_id)
+
+    def rename_garden(self, user_id: int, garden_id: int, name: str) -> Optional[Dict[str, Any]]:
+        """Rename one of the user's gardens. Returns the garden, or None if it is not
+        the user's. Raises DuplicateGardenNameError if another of the user's gardens
+        already has that name (case-insensitive)."""
+        with self.connect() as conn:
+            owned = conn.execute(
+                "SELECT 1 FROM gardens WHERE id = ? AND user_id = ?", (garden_id, user_id),
+            ).fetchone()
+            if not owned:
+                return None
+            clash = conn.execute(
+                "SELECT 1 FROM gardens WHERE user_id = ? AND id <> ? AND lower(name) = lower(?)",
+                (user_id, garden_id, name),
+            ).fetchone()
+            if clash:
+                raise DuplicateGardenNameError(name)
+            conn.execute("UPDATE gardens SET name = ? WHERE id = ?", (name, garden_id))
+        return self.get_garden(user_id, garden_id)
+
+    def delete_garden(self, user_id: int, garden_id: int) -> str:
+        """Remove one of the user's gardens and its zones.
+        Returns "deleted", "missing" (not the user's garden) or "last" (the account's
+        only garden, which is kept). If the primary garden goes, the oldest remaining
+        garden becomes primary."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT is_primary FROM gardens WHERE id = ? AND user_id = ?", (garden_id, user_id),
+            ).fetchone()
+            if row is None:
+                return "missing"
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM gardens WHERE user_id = ?", (user_id,),
+            ).fetchone()["n"]
+            if count <= 1:
+                return "last"
+            conn.execute("DELETE FROM garden_zones WHERE garden_id = ?", (garden_id,))
+            conn.execute("DELETE FROM gardens WHERE id = ? AND user_id = ?", (garden_id, user_id))
+            if row["is_primary"]:
+                nxt = conn.execute(
+                    "SELECT id FROM gardens WHERE user_id = ? ORDER BY id LIMIT 1", (user_id,),
+                ).fetchone()
+                conn.execute("UPDATE gardens SET is_primary = 1 WHERE id = ?", (nxt["id"],))
+        return "deleted"
 
     def get_zone_labels(self, user_id: int) -> Dict[str, str]:
         with self.connect() as conn:

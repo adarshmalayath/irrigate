@@ -17,7 +17,7 @@ from flask_cors import CORS
 import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from account_store import AccountStore, DEFAULT_ZONES, DuplicateEmailError
+from account_store import AccountStore, DEFAULT_ZONES, DuplicateEmailError, DuplicateGardenNameError
 from sensors import SensorHub
 from weather import WeatherService
 from irrigation_controller import IrrigationController
@@ -56,6 +56,12 @@ allowed_origins = [
     ).split(",")
     if origin.strip()
 ]
+# Render sets RENDER_EXTERNAL_URL to each web service's own public URL, so the
+# study service and the full-app service each accept their own page without
+# listing it in ALLOWED_ORIGINS.
+_own_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+if _own_url and _own_url not in allowed_origins:
+    allowed_origins.append(_own_url)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="None" if os.getenv("RENDER") else "Lax",
@@ -485,34 +491,10 @@ def api_complete_onboarding():
         return jsonify({"ok": False, "error": "Add between 1 and 10 garden locations."}), 400
     cleaned = []
     for index, garden in enumerate(gardens):
-        if not isinstance(garden, dict):
-            return jsonify({"ok": False, "error": f"Garden {index + 1} is incomplete."}), 400
-        name = str(garden.get("name", "")).strip()
-        label = str(garden.get("location_label", "")).strip()
-        postcode = str(garden.get("postcode", "")).strip().upper()[:16]
-        try:
-            lat = float(garden.get("latitude"))
-            lon = float(garden.get("longitude"))
-        except (TypeError, ValueError):
-            return jsonify({"ok": False, "error": f"Find a location for {name or f'Garden {index + 1}'}."}), 400
-        if not name or len(name) > 80 or not label or len(label) > 120:
-            return jsonify({"ok": False, "error": f"Enter a name and location for Garden {index + 1}."}), 400
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            return jsonify({"ok": False, "error": f"The coordinates for {name} are invalid."}), 400
-        if garden.get("zones") is None:
-            zones = [{"name": n, "sheltered": s} for n, s in DEFAULT_ZONES]
-        else:
-            zones, error = _clean_zones(garden.get("zones"), name)
-            if error:
-                return jsonify({"ok": False, "error": error}), 400
-        cleaned.append({
-            "zones": zones,
-            "name": name,
-            "location_label": label,
-            "latitude": lat,
-            "longitude": lon,
-            "postcode": postcode,
-        })
+        garden, error = _clean_garden(garden, index)
+        if error:
+            return jsonify({"ok": False, "error": error}), 400
+        cleaned.append(garden)
     user_id = _logged_in_user_id()
     saved_gardens = account_store.save_onboarding(user_id, plant_type, soil_type, cleaned)
     if saved_gardens:
@@ -537,6 +519,115 @@ def api_set_active_garden():
     session["active_garden_id"] = garden_id
     _activate_garden(garden)
     return jsonify({"ok": True, "garden": _study_garden(garden), "user": _user_profile(user_id)})
+
+
+MAX_GARDEN_NAME_LENGTH = 40
+MAX_GARDENS_PER_ACCOUNT = 10
+
+
+def _clean_garden(garden, index=0, max_name=80, default_zones=None):
+    """Validate one garden (name, location, zones) as onboarding and Add garden send it.
+    Returns (garden, error_message)."""
+    if not isinstance(garden, dict):
+        return None, f"Garden {index + 1} is incomplete."
+    name = " ".join(str(garden.get("name", "")).split())
+    label = str(garden.get("location_label", "")).strip()
+    postcode = str(garden.get("postcode", "")).strip().upper()[:16]
+    try:
+        lat = float(garden.get("latitude"))
+        lon = float(garden.get("longitude"))
+    except (TypeError, ValueError):
+        return None, f"Find a location for {name or f'Garden {index + 1}'}."
+    if not name or len(name) > max_name:
+        return None, f"Garden names must be 1 to {max_name} characters."
+    if not label or len(label) > 120:
+        return None, f"Enter a name and location for {name}."
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None, f"The coordinates for {name} are invalid."
+    if garden.get("zones") is None:
+        zones = default_zones or [{"name": n, "sheltered": s} for n, s in DEFAULT_ZONES]
+    else:
+        zones, error = _clean_zones(garden.get("zones"), name)
+        if error:
+            return None, error
+    return {"zones": zones, "name": name, "location_label": label,
+            "latitude": lat, "longitude": lon, "postcode": postcode}, None
+
+
+@app.route("/api/gardens", methods=["POST"])
+@login_required
+def api_add_garden():
+    """Add a garden after onboarding: name, location (as onboarding sends it),
+    plant_type / soil_type defaults and zones (default: one zone, "Back garden").
+    The current garden stays in use; the user switches with "Use"."""
+    if STUDY_MODE:
+        return jsonify({"ok": False, "error": "Gardens cannot be added in study mode."}), 403
+    data = request.get_json(silent=True) or {}
+    user_id = _logged_in_user_id()
+    profile = _user_profile(user_id)
+    plant = data.get("plant_type") or profile.get("plant_type")
+    soil = data.get("soil_type") or profile.get("soil_type")
+    if plant not in PLANT_TYPES:
+        return jsonify({"ok": False, "error": "Choose a plant type."}), 400
+    if soil not in SOIL_TYPES:
+        return jsonify({"ok": False, "error": "Choose a soil type."}), 400
+    garden, error = _clean_garden(data, len(profile["gardens"]), max_name=MAX_GARDEN_NAME_LENGTH,
+                                  default_zones=[{"name": "Back garden", "sheltered": False}])
+    if error:
+        return jsonify({"ok": False, "error": error}), 400
+    # Zones without their own type use the plant and soil chosen for this garden.
+    garden["zones"] = [{**z, "plant_type": z.get("plant_type") or plant, "soil_type": z.get("soil_type") or soil}
+                       for z in garden["zones"]]
+    try:
+        created = account_store.add_garden(user_id, garden, MAX_GARDENS_PER_ACCOUNT)
+    except DuplicateGardenNameError:
+        return jsonify({"ok": False, "error": f"You already have a garden called “{garden['name']}”. Use a different name."}), 409
+    if created is None:
+        return jsonify({"ok": False, "error": f"You can have up to {MAX_GARDENS_PER_ACCOUNT} gardens. Remove one to add another."}), 400
+    return jsonify({"ok": True, "garden": created, "user": _user_profile(user_id)}), 201
+
+
+@app.route("/api/gardens/<int:garden_id>", methods=["PATCH"])
+@login_required
+def api_rename_garden(garden_id):
+    """Rename a garden: {"name": "..."}; unique per account, case-insensitive."""
+    if STUDY_MODE:
+        return jsonify({"ok": False, "error": "Gardens cannot be renamed in study mode."}), 403
+    data = request.get_json(silent=True) or {}
+    name = " ".join(str(data.get("name", "")).split())
+    if not name or len(name) > MAX_GARDEN_NAME_LENGTH:
+        return jsonify({"ok": False, "error": f"Garden names must be 1 to {MAX_GARDEN_NAME_LENGTH} characters."}), 400
+    user_id = _logged_in_user_id()
+    try:
+        garden = account_store.rename_garden(user_id, garden_id, name)
+    except DuplicateGardenNameError:
+        return jsonify({"ok": False, "error": f"You already have a garden called “{name}”. Use a different name."}), 409
+    if garden is None:
+        return jsonify({"ok": False, "error": "That garden was not found on this account."}), 404
+    return jsonify({"ok": True, "garden": garden, "user": _user_profile(user_id)})
+
+
+@app.route("/api/gardens/<int:garden_id>", methods=["DELETE"])
+@login_required
+def api_delete_garden(garden_id):
+    """Remove a garden and its zones. The last garden is kept; removing the active
+    garden switches the dashboard, controller and sensors to another garden."""
+    if STUDY_MODE:
+        return jsonify({"ok": False, "error": "Gardens cannot be removed in study mode."}), 403
+    user_id = _logged_in_user_id()
+    was_active = _user_profile(user_id)["active_garden_id"] == garden_id
+    result = account_store.delete_garden(user_id, garden_id)
+    if result == "missing":
+        return jsonify({"ok": False, "error": "That garden was not found on this account."}), 404
+    if result == "last":
+        return jsonify({"ok": False, "error": "An account needs at least one garden."}), 400
+    if was_active:
+        session.pop("active_garden_id", None)
+        garden = _activate_session_garden(user_id)   # primary (or first) garden takes over
+        if garden:
+            session["active_garden_id"] = garden["id"]
+        _run_cycle_safely()
+    return jsonify({"ok": True, "user": _user_profile(user_id)})
 
 
 @app.route("/api/status")

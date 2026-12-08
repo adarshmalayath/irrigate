@@ -661,23 +661,19 @@ function renderSensorSection() {
 
   // Tank
   const tankCard = document.createElement("div");
-  tankCard.className = "detail-card";
+  // Same size as the other reading cards: level and volume on the card; fill,
+  // rain, cost and active-zone details are in the ⓘ popover.
+  tankCard.className = "detail-card sensor-reading-card";
+  tankCard.setAttribute("data-tank-info-box", "");
+  const source = tank.water_source === "mains" ? "Watering from mains" : "Watering from tank";
   tankCard.innerHTML = `
-    <div class="detail-card-title">🪣 Rainwater tank</div>
-    <div class="tank-visual">
-      <div class="tank-fill" style="height:${tank.level}%">
-        <div class="tank-wave"></div>
-      </div>
-      <div class="tank-pct-overlay">${tank.level}%</div>
-    </div>
-    <div class="detail-row"><span class="detail-key">Volume</span><span class="detail-val">${tank.litres} L / ${tank.capacity} L</span></div>
-    <div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">${tank.status}</span></div>
-    <div class="detail-row"><span class="detail-key">Active zones</span><span class="detail-val">${tank.active_zones}</span></div>
-    <div class="detail-row"><span class="detail-key">Watering from</span><span class="detail-val">${tank.water_source === "mains" ? "Mains" : "Rainwater tank"}</span></div>
-    <div class="tank-actions" data-tank-info-box>
-      <button class="btn btn-sm btn-outline" onclick="refillTank()">↺ Top up from mains</button>
-      <button class="info-btn" type="button" data-tank-info="sensors" aria-label="Tank details" aria-expanded="false" aria-controls="tank-info-popover" aria-describedby="tank-info-popover">ⓘ</button>
-    </div>`;
+    <div class="detail-card-title">🪣 Rainwater tank
+      <span class="tank-title-actions">
+        <button class="info-btn" type="button" data-tank-info="sensors" aria-label="Tank details" aria-expanded="false" aria-controls="tank-info-popover" aria-describedby="tank-info-popover">ⓘ</button>
+        <button class="refill-btn" type="button" title="Top up from mains" aria-label="Top up from mains" onclick="refillTank()">↺</button>
+      </span></div>
+    <p class="sensor-reading-value">${tank.level}%</p>
+    <div class="sensor-reading-detail">${tank.litres} L / ${tank.capacity} L · ${escapeHtml(tank.status)} · ${source}</div>`;
 
   grid.appendChild(tankCard);
   reanchorTankInfo();
@@ -1100,7 +1096,7 @@ function tankInfoText(tank) {
   const lastCost = tank.last_fill_cost_gbp == null
     ? "Last mains top-up cost: unknown — set the meter rate"
     : `Last mains top-up cost: £${Number(tank.last_fill_cost_gbp).toFixed(4)}`;
-  return [fill, cost, lastFill, lastCost];
+  return [fill, cost, `${lastFill} · Active zones: ${tank.active_zones ?? 0}`, lastCost];
 }
 
 function updateTankInfo() {
@@ -1500,6 +1496,7 @@ function renderGardenProfile(user) {
   renderTankSettingsEditor();
   renderSettingsSection();
   renderSettingsZones();
+  renderAddGardenHosts();
 }
 
 function displayZoneLabel(zoneId) {
@@ -1568,14 +1565,14 @@ const MAX_ZONES = 8;
 const PLANT_TYPES = ["Vegetables", "Herbs", "Flowers", "Lawn", "Fruit trees", "Mixed garden", "Other"];
 const SOIL_TYPES = ["Sandy", "Chalky", "Loamy", "Silty", "Clay", "Peaty", "Other"];
 
-function makeTypeSelect(kind, options, value) {
+function makeTypeSelect(kind, options, value, inheritFrom = "profile") {
   const select = document.createElement("select");
   select.className = "loc-input zone-type-select";
   select.dataset[kind] = "";
   select.setAttribute("aria-label", kind === "zonePlant" ? "Plant type" : "Soil type");
   const inherit = document.createElement("option");
   inherit.value = "";
-  inherit.textContent = kind === "zonePlant" ? "Plant: same as profile" : "Soil: same as profile";
+  inherit.textContent = kind === "zonePlant" ? `Plant: same as ${inheritFrom}` : `Soil: same as ${inheritFrom}`;
   select.appendChild(inherit);
   for (const option of options) {
     const el = document.createElement("option");
@@ -1639,15 +1636,21 @@ function buildZoneEditor(container, zones) {
     box.dataset.zoneSheltered = "";
     shelter.append(box, document.createTextNode("Sheltered"));
     shelter.title = "Rain can’t reach this zone (e.g. a greenhouse), so Auto mode may still water it while it rains.";
-    const plant = makeTypeSelect("zonePlant", PLANT_TYPES, zone.plant_type);
-    const soil = makeTypeSelect("zoneSoil", SOIL_TYPES, zone.soil_type);
+    const inheritFrom = container.dataset.inheritFrom || "profile";
+    const plant = makeTypeSelect("zonePlant", PLANT_TYPES, zone.plant_type, inheritFrom);
+    const soil = makeTypeSelect("zoneSoil", SOIL_TYPES, zone.soil_type, inheritFrom);
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "icon-button remove-garden-btn";
     remove.dataset.zoneRemove = "";
     remove.setAttribute("aria-label", "Remove zone");
     remove.textContent = "×";
-    remove.addEventListener("click", () => { row.remove(); refresh(); });
+    remove.addEventListener("click", () => {
+      const zoneName = name.value.trim();
+      if (zoneName && !confirm(`Remove ${zoneName}? Its plant and soil settings will be lost when you save.`)) return;
+      row.remove();
+      refresh();
+    });
     const types = document.createElement("div");
     types.className = "zone-edit-types";
     types.append(plant, soil);
@@ -1678,16 +1681,263 @@ function readZoneEditor(container) {
 }
 
 /* ── Settings → Garden Zones: list, remove and "Add zone" (full app only) ── */
+let settingsZoneEditing = null;   // name of the zone open for inline edit in Settings
+
+/* Settings → Garden Zones: every garden with Use / Rename / Remove. */
+function renderSettingsGardens() {
+  const list = $("settings-garden-list");
+  if (!list) return;
+  if (state.studyMode) { list.replaceChildren(); return; }   // study mode: no garden changes
+  $("settings-gardens-count").textContent = `${state.gardens.length} ${state.gardens.length === 1 ? "garden" : "gardens"}`;
+  if (list.querySelector(".garden-rename-form")) return;   // leave an open rename alone
+  list.replaceChildren(...state.gardens.map(garden => {
+    const item = document.createElement("li");
+    item.className = "settings-zone-item";
+    const text = document.createElement("span");
+    const zones = garden.zones?.length || 0;
+    text.innerHTML = `<strong>${escapeHtml(garden.name)}</strong> <small>${zones} ${zones === 1 ? "zone" : "zones"}${garden.id === state.activeGardenId ? " · in use" : ""}</small>`;
+    const buttons = buildGardenActions(garden, text, garden.id !== state.activeGardenId);
+    item.append(text, buttons);
+    return item;
+  }));
+}
+
+// ─── Add garden after onboarding (Profile and Settings; full app only) ───
+const MAX_GARDENS = 10;
+
+/* The "+ Add garden" button (or the open form) in Profile and in Settings. */
+function renderAddGardenHosts() {
+  for (const id of ["profile-add-garden", "settings-add-garden"]) {
+    const host = $(id);
+    if (!host) continue;
+    host.classList.toggle("hidden", state.studyMode);
+    if (state.studyMode || host.querySelector(".add-garden-form")) continue;   // keep an open form
+    const full = state.gardens.length >= MAX_GARDENS;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-sm btn-outline";
+    button.textContent = "＋ Add garden";
+    button.disabled = full;
+    button.title = full ? `You can have up to ${MAX_GARDENS} gardens. Remove one to add another.` : "";
+    button.addEventListener("click", () => openAddGardenForm(host));
+    const count = document.createElement("span");
+    count.className = "zone-edit-count";
+    count.textContent = `${state.gardens.length} of ${MAX_GARDENS} gardens`;
+    const row = document.createElement("div");
+    row.className = "add-garden-bar";
+    row.append(button, count);
+    host.replaceChildren(row);
+  }
+}
+
+/* Add-garden form: name, location by UK postcode or GPS (the onboarding lookups),
+   plant and soil type, and its zones (one "Back garden" zone to start). */
+function openAddGardenForm(host) {
+  const form = document.createElement("form");
+  form.className = "add-garden-form";
+  form.noValidate = true;
+  form.dataset.gardenRow = "";            // lets the onboarding postcode/GPS helpers work here
+  form.innerHTML = `
+    <div class="add-zone-title">Add garden <span class="zone-edit-count">${state.gardens.length} of ${MAX_GARDENS} gardens</span></div>
+    <label class="zone-name-field">Garden name
+      <input type="text" class="loc-input" data-new-garden-name maxlength="40" required autocomplete="off" placeholder="e.g. Allotment" /></label>
+    <label class="zone-name-field">UK postcode
+      <span class="postcode-field"><input type="text" class="loc-input" data-garden-postcode maxlength="8" autocomplete="postal-code" placeholder="e.g. LE1 7RH" />
+      <button class="btn btn-sm btn-outline" type="button" data-garden-find>Find</button></span></label>
+    <div class="setup-garden-actions">
+      <button class="text-action" type="button" data-garden-gps>◎ Use current GPS</button>
+      <span class="garden-coordinate" data-garden-coordinate>Choose a postcode or use GPS</span>
+    </div>
+    <span class="garden-result" data-garden-result role="status"></span>
+    <div class="add-zone-types">
+      <label class="zone-name-field">Plant type <select class="loc-input" data-new-garden-plant>${PLANT_TYPES.map(t => `<option>${t}</option>`).join("")}</select></label>
+      <label class="zone-name-field">Soil type <select class="loc-input" data-new-garden-soil>${SOIL_TYPES.map(t => `<option>${t}</option>`).join("")}</select></label>
+    </div>
+    <div class="zone-name-field">Zones in this garden</div>
+    <div data-new-garden-zones></div>
+    <div class="settings-zone-edit-actions">
+      <button class="btn btn-sm btn-primary" type="submit">Add garden</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-cancel>Cancel</button>
+    </div>
+    <div class="loc-feedback" data-new-garden-feedback role="status" aria-live="polite"></div>`;
+  form.querySelector("[data-new-garden-plant]").value = PLANT_TYPES.includes(state.plantType) ? state.plantType : PLANT_TYPES[0];
+  form.querySelector("[data-new-garden-soil]").value = SOIL_TYPES.includes(state.soilType) ? state.soilType : "Loamy";
+  const zoneEditor = form.querySelector("[data-new-garden-zones]");
+  zoneEditor.dataset.inheritFrom = "garden";   // blank plant/soil = this garden's choice
+  buildZoneEditor(zoneEditor, [{ name: "Back garden", sheltered: false }]);
+  const clearFeedback = () => { form.querySelector("[data-new-garden-feedback]").textContent = ""; };
+  const postcode = form.querySelector("[data-garden-postcode]");
+  postcode.addEventListener("input", () => {
+    for (const key of ["latitude", "longitude", "locationLabel", "postcode"]) delete form.dataset[key];
+    form.querySelector("[data-garden-coordinate]").textContent = "Choose a postcode or use GPS";
+  });
+  postcode.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); findOnboardingPostcode(form); }
+  });
+  form.querySelector("[data-garden-find]").addEventListener("click", () => { clearFeedback(); findOnboardingPostcode(form); });
+  form.querySelector("[data-garden-gps]").addEventListener("click", () => { clearFeedback(); setOnboardingGardenGPS(form); });
+  form.querySelector("[data-cancel]").addEventListener("click", () => {
+    host.replaceChildren();
+    renderAddGardenHosts();
+  });
+  form.addEventListener("submit", event => submitAddGarden(event, form, host));
+  host.replaceChildren(form);
+  form.querySelector("[data-new-garden-name]").focus();
+}
+
+async function submitAddGarden(event, form, host) {
+  event.preventDefault();
+  const feedback = form.querySelector("[data-new-garden-feedback]");
+  const fail = message => { feedback.className = "loc-feedback error"; feedback.textContent = message; };
+  const name = form.querySelector("[data-new-garden-name]").value.split(/\s+/).filter(Boolean).join(" ");
+  if (!name) return fail("Enter a name for the garden.");
+  if (state.gardens.some(g => g.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    return fail(`You already have a garden called “${name}”. Use a different name.`);
+  }
+  if (!form.dataset.latitude) return fail("Find the garden’s location with a postcode or GPS first.");
+  const zones = readZoneEditor(form.querySelector("[data-new-garden-zones]"));
+  if (zones.some(z => !z.name)) return fail("Give every zone a name.");
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  feedback.className = "loc-feedback loading";
+  feedback.textContent = `Adding ${name}…`;
+  try {
+    const response = await fetch(`${API_BASE}/api/gardens`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        name,
+        location_label: form.dataset.locationLabel || "",
+        latitude: form.dataset.latitude,
+        longitude: form.dataset.longitude,
+        postcode: form.dataset.postcode || "",
+        plant_type: form.querySelector("[data-new-garden-plant]").value,
+        soil_type: form.querySelector("[data-new-garden-soil]").value,
+        zones,
+      }),
+    });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "Could not add the garden.");
+    host.replaceChildren();
+    renderGardenProfile(body.user);      // switcher, Profile and Settings show the new garden
+    showToast(`${name} added. Choose “Use” to switch to it.`, "success");
+  } catch (error) {
+    button.disabled = false;
+    fail(error.message || "Could not add the garden.");
+  }
+}
+
+/* Rename / Remove buttons for one garden (Profile card and Settings list). The
+   rename form replaces `nameHost` until it is saved or cancelled. */
+function buildGardenActions(garden, nameHost, withUse = false) {
+  const wrap = document.createElement("span");
+  wrap.className = "garden-actions";
+  if (withUse) {
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "btn btn-sm btn-ghost";
+    use.textContent = "Use";
+    use.setAttribute("aria-label", `Use ${garden.name}`);
+    use.addEventListener("click", () => changeActiveGarden(garden.id));
+    wrap.appendChild(use);
+  }
+  const rename = document.createElement("button");
+  rename.type = "button";
+  rename.className = "btn btn-sm btn-ghost";
+  rename.textContent = "Rename";
+  rename.setAttribute("aria-label", `Rename ${garden.name}`);
+  rename.addEventListener("click", () => openGardenRename(garden, nameHost));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "btn btn-sm btn-ghost garden-remove";
+  remove.textContent = "Remove garden";
+  remove.setAttribute("aria-label", `Remove ${garden.name}`);
+  remove.disabled = state.gardens.length <= 1;           // an account keeps at least one garden
+  if (remove.disabled) remove.title = "Your account needs at least one garden.";
+  remove.addEventListener("click", () => removeGarden(garden));
+  wrap.append(rename, remove);
+  return wrap;
+}
+
+function openGardenRename(garden, nameHost) {
+  const original = [...nameHost.childNodes];
+  const form = document.createElement("form");
+  form.className = "garden-rename-form";
+  form.noValidate = true;
+  form.innerHTML = `
+    <input type="text" class="loc-input" maxlength="40" required autocomplete="off" aria-label="New name for ${escapeHtml(garden.name)}" />
+    <button class="btn btn-sm btn-primary" type="submit">Save</button>
+    <button class="btn btn-sm btn-ghost" type="button" data-cancel>Cancel</button>
+    <div class="loc-feedback" role="status" aria-live="polite"></div>`;
+  const input = form.querySelector("input");
+  input.value = garden.name;
+  const feedback = form.querySelector(".loc-feedback");
+  const close = () => { nameHost.replaceChildren(...original); renderGardenProfile(state.user); };
+  form.querySelector("[data-cancel]").addEventListener("click", close);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const name = input.value.split(/\s+/).filter(Boolean).join(" ");
+    const fail = message => { feedback.className = "loc-feedback error"; feedback.textContent = message; };
+    if (!name) return fail("Enter a name for the garden.");
+    if (state.gardens.some(g => g.id !== garden.id && g.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      return fail(`You already have a garden called “${name}”. Use a different name.`);
+    }
+    try {
+      const response = await fetch(`${API_BASE}/api/gardens/${garden.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name }),
+      });
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.error || "Could not rename the garden.");
+      nameHost.replaceChildren(...original);
+      renderGardenProfile(body.user);          // garden switcher, Profile and Settings update
+      showToast(`Garden renamed to ${name}`, "success");
+    } catch (error) {
+      fail(error.message || "Could not rename the garden.");
+    }
+  });
+  nameHost.replaceChildren(form);
+  input.focus();
+  input.select();
+}
+
+async function removeGarden(garden) {
+  if (state.gardens.length <= 1) return;
+  const zones = garden.zones?.length || 0;
+  if (!confirm(`Remove ${garden.name} and its ${zones} ${zones === 1 ? "zone" : "zones"}? This can’t be undone.`)) return;
+  try {
+    const response = await fetch(`${API_BASE}/api/gardens/${garden.id}`, { method: "DELETE", credentials: "include" });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "Could not remove the garden.");
+    const wasActive = garden.id === state.activeGardenId;
+    renderGardenProfile(body.user);
+    if (wasActive) await refreshStatusAfterZoneChange({ id: state.activeGardenId });  // dashboard follows the new garden
+    showToast(`${garden.name} removed`, "success");
+  } catch (error) {
+    showToast(error.message || "Could not remove the garden.", "warning");
+  }
+}
+
 function renderSettingsZones() {
+  renderSettingsGardens();
   const list = $("settings-zone-list");
   if (!list) return;
   const garden = state.gardens.find(g => g.id === state.activeGardenId);
   const zones = garden?.zones || [];
   $("settings-zones-garden").textContent = garden?.name || "your garden";
   $("settings-zones-count").textContent = `${zones.length} of ${MAX_ZONES} zones`;
+  // Leave an open edit form alone: the profile is re-rendered by other saves.
+  const editingOpen = settingsZoneEditing && list.querySelector(".settings-zone-edit")
+    && zones.some(z => z.name === settingsZoneEditing);
+  if (!editingOpen) {
+  settingsZoneEditing = null;
   list.replaceChildren(...zones.map(zone => {
     const item = document.createElement("li");
     item.className = "settings-zone-item";
+    item.dataset.zone = zone.name;
     const text = document.createElement("span");
     const details = [zone.plant_type, zone.soil_type].filter(Boolean).join(" · ");
     text.innerHTML = `<strong>${escapeHtml(zone.name)}</strong>${details ? ` <small>${escapeHtml(details)}${zone.sheltered ? " · sheltered" : ""}</small>` : ""}`;
@@ -1699,9 +1949,19 @@ function renderSettingsZones() {
     remove.disabled = zones.length <= 1;                    // a garden keeps at least one zone
     if (remove.disabled) remove.title = "A garden needs at least one zone.";
     remove.addEventListener("click", () => removeSettingsZone(zone.name));
-    item.append(text, remove);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "btn btn-sm btn-ghost";
+    edit.textContent = "Edit";
+    edit.setAttribute("aria-label", `Edit ${zone.name}`);
+    edit.addEventListener("click", () => openSettingsZoneEdit(zone.name));
+    const buttons = document.createElement("span");
+    buttons.className = "settings-zone-buttons";
+    buttons.append(edit, remove);
+    item.append(text, buttons);
     return item;
   }));
+  }
   const plant = $("add-zone-plant"), soil = $("add-zone-soil");
   if (!plant.options.length) {
     plant.replaceChildren(...PLANT_TYPES.map(t => new Option(t, t)));
@@ -1748,6 +2008,73 @@ async function addSettingsZone(event) {
   if (ok) {
     $("add-zone-name").value = "";
     $("add-zone-sheltered").checked = false;
+  }
+}
+
+/* Inline edit of one zone in Settings: name, plant type, soil type, sheltered. */
+function openSettingsZoneEdit(zoneName) {
+  settingsZoneEditing = null;
+  renderSettingsZones();              // closes any other open edit form
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  const zone = garden?.zones?.find(z => z.name === zoneName);
+  const item = [...$("settings-zone-list").children].find(li => li.dataset.zone === zoneName);
+  if (!zone || !item) return;
+  settingsZoneEditing = zoneName;
+  const form = document.createElement("form");
+  form.className = "settings-zone-edit";
+  form.noValidate = true;
+  form.innerHTML = `
+    <label class="zone-name-field">Zone name
+      <input type="text" class="loc-input" data-edit-name maxlength="40" required autocomplete="off" /></label>
+    <div class="add-zone-types">
+      <label class="zone-name-field">Plant type <select class="loc-input" data-edit-plant>${PLANT_TYPES.map(t => `<option>${t}</option>`).join("")}</select></label>
+      <label class="zone-name-field">Soil type <select class="loc-input" data-edit-soil>${SOIL_TYPES.map(t => `<option>${t}</option>`).join("")}</select></label>
+    </div>
+    <label class="zone-sheltered"><input type="checkbox" data-edit-sheltered /> Sheltered (rain can’t reach it)</label>
+    <div class="settings-zone-edit-actions">
+      <button class="btn btn-sm btn-primary" type="submit">Save</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-edit-cancel>Cancel</button>
+    </div>
+    <div class="loc-feedback" data-edit-feedback role="status" aria-live="polite"></div>`;
+  form.querySelector("[data-edit-name]").value = zone.name;
+  form.querySelector("[data-edit-plant]").value = PLANT_TYPES.includes(zone.plant_type) ? zone.plant_type : PLANT_TYPES[0];
+  form.querySelector("[data-edit-soil]").value = SOIL_TYPES.includes(zone.soil_type) ? zone.soil_type : "Loamy";
+  form.querySelector("[data-edit-sheltered]").checked = Boolean(zone.sheltered);
+  form.querySelector("[data-edit-cancel]").addEventListener("click", () => {
+    settingsZoneEditing = null;
+    renderSettingsZones();
+  });
+  form.addEventListener("submit", event => saveSettingsZoneEdit(event, zoneName, form));
+  item.replaceChildren(form);
+  item.classList.add("editing");
+}
+
+async function saveSettingsZoneEdit(event, originalName, form) {
+  event.preventDefault();
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  if (!garden) return;
+  const feedback = form.querySelector("[data-edit-feedback]");
+  const fail = message => { feedback.className = "loc-feedback error"; feedback.textContent = message; };
+  const name = form.querySelector("[data-edit-name]").value.split(/\s+/).filter(Boolean).join(" ");
+  if (!name) return fail("Enter a name for the zone.");
+  // Unique within the garden; the zone may keep its own name or change its capitals.
+  if (garden.zones.some(z => z.name !== originalName && z.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    return fail(`${garden.name} already has a zone called “${name}”. Use a different name.`);
+  }
+  const zones = garden.zones.map(z => z.name !== originalName ? zonePayload(z) : {
+    name,
+    sheltered: form.querySelector("[data-edit-sheltered]").checked,
+    plant_type: form.querySelector("[data-edit-plant]").value,
+    soil_type: form.querySelector("[data-edit-soil]").value,
+  });
+  const save = form.querySelector("button[type=submit]");
+  save.disabled = true;
+  settingsZoneEditing = null;            // the list redraws with the saved values
+  const ok = await postGardenZones(garden, zones, null, `Saving ${name}…`, `${name} saved`);
+  if (!ok) {
+    settingsZoneEditing = originalName;   // keep the form open with the user's changes
+    save.disabled = false;
+    fail($("add-zone-feedback").textContent || "Could not save the zone.");
   }
 }
 
@@ -1919,7 +2246,9 @@ function renderProfileGardens() {
       button.addEventListener("click", () => changeActiveGarden(garden.id));
       status.appendChild(button);
     }
-    card.append(icon, details, status, buildProfileZones(garden));
+    card.append(icon, details, status);
+    if (!state.studyMode) card.appendChild(buildGardenActions(garden, details));
+    card.appendChild(buildProfileZones(garden));
     list.appendChild(card);
   }
 }

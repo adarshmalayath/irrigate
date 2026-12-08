@@ -52,9 +52,16 @@ Set `STUDY_MODE=0` for the full app (all zones, GPS geofence, location settings)
 
 ## Public site
 
-The Render service hosts the Flask backend. GitHub Pages hosts a static copy of the dashboard and connects it to that backend:
+Two Render web services, both defined in `render.yaml`, run the same code:
 
-- Render backend: <https://irrigate-v3dw.onrender.com>
+- `irrigate` (study site, `STUDY_MODE=1`): <https://irrigate-v3dw.onrender.com>. One "Back garden" zone, Leicester location, no GPS, study account "Sam".
+- `irrigate-full` (full app, `STUDY_MODE=0`): every garden and zone, adding, editing and removing zones, GPS geofence and location settings. Its URL is assigned by Render when the service is created.
+
+Set the same `DATABASE_URL` on both to share one Postgres database (accounts and gardens are shared; the study site shows one zone per garden but keeps the others). Each service accepts its own URL for CORS/Socket.IO automatically; list any other front-end in `ALLOWED_ORIGINS`. Only `irrigate` should have `STUDY_PASSWORD`.
+
+GitHub Pages hosts a static copy of the dashboard and connects it to the study backend:
+
+- Render backend (study): <https://irrigate-v3dw.onrender.com>
 - GitHub Pages site: <https://adarshmalayath.github.io/irrigate/>
 
 The ready-to-publish static files are in `docs/`. In the repository's **Settings → Pages**, choose **Deploy from a branch**, then select `main` and `/docs`. Rebuild `docs/` after UI changes with `python3 scripts/build_pages.py --output docs --api-base https://irrigate-v3dw.onrender.com`.
