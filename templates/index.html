@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🌿 Irrigate — Smart Garden</title>
-  <link rel="stylesheet" href="static/css/style.css?v=study-2" />
+  <link rel="stylesheet" href="static/css/style.css?v=study-3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
@@ -45,7 +45,7 @@
     <form id="onboarding-form" class="onboarding-form">
       <div class="onboarding-types">
         <label class="auth-field"><span>What do you mainly grow?</span><select id="onboarding-plant" required><option value="">Select plant type</option><option>Vegetables</option><option>Herbs</option><option>Flowers</option><option>Lawn</option><option>Fruit trees</option><option>Mixed garden</option><option>Other</option></select></label>
-        <label class="auth-field"><span>What is your soil type?</span><select id="onboarding-soil" required><option value="">Select soil type</option><option>Loamy</option><option>Clay</option><option>Sandy</option><option>Silty</option><option>Peaty</option><option>Chalky</option><option>Other</option></select></label>
+        <label class="auth-field"><span>What is your soil type?</span><select id="onboarding-soil" required><option value="">Select soil type</option><option>Sandy</option><option>Chalky</option><option>Loamy</option><option>Silty</option><option>Clay</option><option>Peaty</option><option>Other</option></select></label>
       </div>
       <div class="onboarding-location-heading"><div><h2>Garden locations</h2><p>Add at least one location. The first one will open on your dashboard.</p></div><span class="location-count" id="onboarding-location-count">1 location</span></div>
       <div class="onboarding-gardens" id="onboarding-gardens"></div>
@@ -592,7 +592,7 @@
       </div>
       <div class="settings-card">
         <div class="settings-card-title">↺ Next participant</div>
-        <p class="settings-desc">Puts Back garden back to Loamy soil, Auto, ON, sets the mains cost to £0, clears alerts and starts a new log.</p>
+        <p class="settings-desc">Puts Back garden back to Vegetables and Loamy soil, Auto, ON, sets the mains cost to £0, clears alerts and starts a new log.</p>
         <button class="btn btn-sm btn-primary" type="button" id="study-reset-btn">Reset for next participant</button>
         <div class="loc-feedback" id="study-reset-feedback" role="status" aria-live="polite"></div>
       </div>
@@ -626,6 +626,6 @@
   </div>
 </div>
 
-<script src="static/js/app.js?v=study-2"></script>
+<script src="static/js/app.js?v=study-3"></script>
 </body>
 </html>

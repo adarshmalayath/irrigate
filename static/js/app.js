@@ -165,7 +165,7 @@ function renderZoneCards() {
   const zoneStates = state.controller.zone_states || {};
   const switches   = state.controller.zone_switch || {};
   const mode       = state.controller.mode || "manual";
-  // Keep the soil menu open while the user is choosing (cards redraw every tick).
+  // Keep the plant/soil menu open while the user is choosing (cards redraw every tick).
   if (grid.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
   const cards = [];
 
@@ -225,8 +225,7 @@ function renderZoneCards() {
       </div>
       <div class="zone-irrigating ${isOn ? "yes" : ""}"><span>Irrigating</span><span>${isOn ? "Yes 💧" : "No"}</span></div>
       ${zoneReason(name) ? `<div class="zone-reason">${escapeHtml(zoneReason(name))}</div>` : ""}
-      ${zoneInfo ? `<label class="zone-soil-row"><span>Soil type</span>
-        <select class="loc-input" data-action="soil">${SOIL_TYPES.map(t => `<option ${t === zoneInfo.soil_type ? "selected" : ""}>${t}</option>`).join("")}</select></label>` : ""}
+      ${zoneInfo ? zoneTypeControls(label, zoneInfo) : ""}
     </div>`);
   }
   // Only redraw when something changed, so a tap is never lost to a redraw.
@@ -255,24 +254,39 @@ function bindZoneCardControls() {
     }
   });
   grid.addEventListener("change", event => {
-    const select = event.target.closest('select[data-action="soil"]');
+    const select = event.target.closest('select[data-action="plant"], select[data-action="soil"]');
     const card = event.target.closest(".zone-card");
     if (!select || !card) return;
-    saveZoneSoil(card.dataset.zone, select.value);
+    saveZoneType(card.dataset.zone, select.dataset.action, select.value);
     select.blur();
   });
 }
 
-/* Save a new soil type for one zone of the active garden. */
-async function saveZoneSoil(zoneName, soilType) {
+/* Plant type and soil type menus for a zone card, showing the zone's saved values. */
+function zoneTypeControls(label, zoneInfo) {
+  const options = (types, value) => types.map(t =>
+    `<option value="${t}" ${t === value ? "selected" : ""}>${t}</option>`).join("");
+  return `<div class="zone-type-controls">
+      <label class="zone-soil-row"><span>Plant type</span>
+        <select class="loc-input" data-action="plant" aria-label="Plant type for ${escapeHtml(label)}">${options(PLANT_TYPES, zoneInfo.plant_type)}</select></label>
+      <label class="zone-soil-row"><span>Soil type</span>
+        <select class="loc-input" data-action="soil" aria-label="Soil type for ${escapeHtml(label)}">${options(SOIL_TYPES, zoneInfo.soil_type)}</select></label>
+    </div>`;
+}
+
+/* Save a new plant type (kind "plant") or soil type (kind "soil") for one zone of the active garden. */
+async function saveZoneType(zoneName, kind, value) {
   const garden = state.gardens.find(g => g.id === state.activeGardenId);
   if (!garden) return;
+  const field = kind === "plant" ? "plant_type" : "soil_type";
+  const what = kind === "plant" ? "plant type" : "soil type";
   const zones = (garden.zones || []).map(z => ({
     name: z.name, sheltered: Boolean(z.sheltered),
     plant_type: z.plant_type || null,
-    soil_type: z.name === zoneName ? soilType : (z.soil_type || null),
+    soil_type: z.soil_type || null,
+    ...(z.name === zoneName ? { [field]: value } : {}),
   }));
-  studyLog("soil_type_change", { zone: zoneName, detail: soilType });
+  studyLog(`${field}_change`, { zone: zoneName, detail: value });
   try {
     const response = await fetch(`${API_BASE}/api/gardens/${garden.id}/zones`, {
       method: "POST",
@@ -281,12 +295,16 @@ async function saveZoneSoil(zoneName, soilType) {
       body: JSON.stringify({ zones }),
     });
     const body = await response.json();
-    if (!response.ok || !body.ok) throw new Error(body.error || "Could not save the soil type.");
+    if (!response.ok || !body.ok) throw new Error(body.error || `Could not save the ${what}.`);
     renderGardenProfile(body.user);
     if (state.sensors && state.controller) renderZoneCards();
-    showToast(`${displayZoneLabel(zoneName)} soil saved as ${soilType}`, "success");
+    showToast(`${displayZoneLabel(zoneName)} ${what} saved as ${value}`, "success");
   } catch (error) {
-    showToast(error.message || "Could not save the soil type.", "warning");
+    showToast(error.message || `Could not save the ${what}.`, "warning");
+    if (state.sensors && state.controller) {
+      $("zones-grid").dataset.markup = "";   // put the menu back to the saved value
+      renderZoneCards();
+    }
   }
 }
 
@@ -1412,7 +1430,7 @@ const DEFAULT_ZONES = [
 ];
 const MAX_ZONES = 8;
 const PLANT_TYPES = ["Vegetables", "Herbs", "Flowers", "Lawn", "Fruit trees", "Mixed garden", "Other"];
-const SOIL_TYPES = ["Loamy", "Clay", "Sandy", "Silty", "Peaty", "Chalky", "Other"];
+const SOIL_TYPES = ["Sandy", "Chalky", "Loamy", "Silty", "Clay", "Peaty", "Other"];
 
 function makeTypeSelect(kind, options, value) {
   const select = document.createElement("select");

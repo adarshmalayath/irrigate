@@ -32,7 +32,8 @@ Set the garden postcode or choose **Set Current as Home** in Settings. The brows
 zone, **Back garden** (Vegetables, Loamy, not sheltered, Auto, ON), pins the
 garden to a test location in Leicester (LE1 7RH), turns off the GPS geofence
 and never asks the phone for its location. Auto starts watering below 35%
-soil moisture and stops at 65%, and every decision shows a one-line reason.
+soil moisture and stops at 65% for every zone, whatever its plant and soil
+type, and every decision shows a one-line reason.
 
 - **Study account:** `python scripts/seed_study_account.py` creates the account
   "Sam" (set `STUDY_PASSWORD`; otherwise a password is generated and printed).
@@ -42,7 +43,7 @@ soil moisture and stops at 65%, and every decision shows a one-line reason.
 - **Session log:** enter a participant code (P01, P02…) under *Study session*.
   The log stays on the phone (localStorage) until it is downloaded as CSV and
   cleared. It holds no name, email or location. Nothing is logged on the server.
-- **Reset for next participant:** one tap puts the zone back to Loamy, Auto, ON,
+- **Reset for next participant:** one tap puts the zone back to Vegetables and Loamy, Auto, ON,
   zeroes the mains cost, clears alerts and starts a new log.
 - **Database:** set `DATABASE_URL` to use Postgres; without it the app uses the
   SQLite file in `instance/`.
@@ -74,10 +75,17 @@ Irrigate/
 ```
 
 ## Logic Rules
+
+Start and stop levels (full app): the plant type sets them (Vegetables 45/75,
+Herbs 30/60, Flowers 40/70, Lawn 35/65, Fruit trees 35/65, Mixed garden and
+Other 40/70; 40/70 when unset) and the soil type shifts both (Sandy −5,
+Chalky −3, Loamy 0, Silty +3, Clay +5, Peaty +5, Other 0). Study mode uses
+35/65 for every zone.
+
 | Condition | Action |
 |-----------|--------|
-| Soil moisture < 40% | Start irrigation (auto mode) |
-| Soil moisture > 70% | Stop irrigation |
+| Soil moisture below the zone's start level | Start irrigation (auto mode) |
+| Soil moisture at the zone's stop level | Stop irrigation |
 | Rain detected | Pause all irrigation |
 | Wind > 7 m/s | Skip (drift prevention) |
 | Temp > 30°C & 10am–4pm | Defer to cooler hours |

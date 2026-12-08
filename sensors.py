@@ -30,6 +30,9 @@ class SoilMoistureSensor:
         # True while a physical (Bluetooth) sensor supplies the reading: the
         # value then changes only when the sensor sends a new one.
         self.external = False
+        # Auto's start level for this zone (from the controller), used for
+        # the "Needs water" detail.
+        self.dry_level = SOIL_DRY_THRESHOLD
 
     def set_reading(self, moisture: float):
         """Store a reading from a physical sensor (0-100 %)."""
@@ -77,7 +80,7 @@ class SoilMoistureSensor:
 
     @property
     def needs_water(self) -> bool:
-        return self._moisture < SOIL_DRY_THRESHOLD
+        return self._moisture < self.dry_level
 
     def set_irrigating(self, is_irrigating: bool):
         self._is_irrigating = bool(is_irrigating)
@@ -376,6 +379,12 @@ class SensorHub:
         }
         for sensor in self.moisture_sensors.values():
             sensor.external = self._external
+
+    def set_dry_levels(self, levels):
+        """Set each zone's Auto start level, {zone: dry %}."""
+        for zone, sensor in self.moisture_sensors.items():
+            if zone in levels:
+                sensor.dry_level = float(levels[zone])
 
     def update_all(self, temperature: float = 25.0, active_zones: list = None):
         active_zones = active_zones or []

@@ -103,7 +103,10 @@ _tick_started = False
 _last_rain_observation = None
 
 sensor_hub = SensorHub()
-controller = IrrigationController(zones=ZONES, geofence_enabled=not STUDY_MODE, shared_switch=STUDY_MODE)
+# Study mode: no GPS, one switch for Auto and Manual, and Auto fixed at 35/65.
+controller = IrrigationController(zones=ZONES, geofence_enabled=not STUDY_MODE, shared_switch=STUDY_MODE,
+                                  study_mode=STUDY_MODE)
+sensor_hub.set_dry_levels({zone: levels[0] for zone, levels in controller.zone_levels().items()})
 # Postgres when DATABASE_URL is set; otherwise the local SQLite file.
 account_store = AccountStore(os.getenv("DATABASE_PATH", os.path.join(app.instance_path, "irrigate.sqlite3")))
 print(f"   🗄️  Account database: {account_store.backend}")
@@ -121,7 +124,7 @@ if STUDY_MODE:
         )
 
 PLANT_TYPES = ("Vegetables", "Herbs", "Flowers", "Lawn", "Fruit trees", "Mixed garden", "Other")
-SOIL_TYPES = ("Loamy", "Clay", "Sandy", "Silty", "Peaty", "Chalky", "Other")
+SOIL_TYPES = ("Sandy", "Chalky", "Loamy", "Silty", "Clay", "Peaty", "Other")
 
 
 def _logged_in_user_id():
@@ -208,6 +211,7 @@ def _activate_garden(garden):
         {zone["name"]: (zone.get("plant_type"), zone.get("soil_type")) for zone in zones},
         default_switch=True,  # zones start ON, so Auto waters them unless switched OFF
     )
+    sensor_hub.set_dry_levels({zone: levels[0] for zone, levels in controller.zone_levels().items()})
     controller.set_home(_home_lat, _home_lon)
 
 
@@ -691,8 +695,8 @@ def api_sensor_link():
 @app.route("/api/study/reset", methods=["POST"])
 @login_required
 def api_study_reset():
-    """Reset for the next participant: soil back to Loamy, Auto, zone ON,
-    mains cost counter at zero, alerts cleared."""
+    """Reset for the next participant: plant type back to Vegetables, soil
+    back to Loamy, Auto, zone ON, mains cost counter at zero, alerts cleared."""
     if not STUDY_MODE:
         return jsonify({"ok": False, "error": "Reset is only available in study mode."}), 400
     user_id = _logged_in_user_id()

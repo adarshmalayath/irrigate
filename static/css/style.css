@@ -874,6 +874,8 @@ body:not(.study-mode) .study-only { display: none !important; }
 .zone-reason::before { content: "Why: "; color: var(--text-muted); font-weight: 600; }
 .zone-soil-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: .8rem; color: var(--text-muted); }
 .zone-soil-row select { max-width: 150px; padding: 6px 8px; }
+.zone-type-controls { margin-top: 4px; }
+.zone-type-controls .zone-soil-row { margin-top: 8px; }
 body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
 
 /* Low-tank choice on the tank card and in alerts */

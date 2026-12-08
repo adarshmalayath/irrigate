@@ -23,8 +23,10 @@ from typing import Dict, List, Optional, Tuple
 #  Constants / Thresholds
 # ────────────────────────────────────────────────────
 GEOFENCE_RADIUS_MILES   = 1.0
-SOIL_DRY_THRESHOLD      = 35.0    # auto-irrigate below this
-SOIL_STOP_THRESHOLD     = 65.0    # auto-stop at or above this
+SOIL_DRY_THRESHOLD      = 40.0    # full app, no plant type set: auto-irrigate below this
+SOIL_STOP_THRESHOLD     = 70.0    # full app, no plant type set: auto-stop at or above this
+STUDY_DRY_THRESHOLD     = 35.0    # study mode: every zone waters below this
+STUDY_STOP_THRESHOLD    = 65.0    # study mode: every zone stops at or above this
 SOIL_ALERT_LOW          = 25.0    # 🔔 alert: critically dry
 SOIL_ALERT_HIGH         = 85.0    # 🔔 alert: waterlogged / overwatered
 TANK_CRITICAL_PCT       = 10.0    # 🔔 alert + irrigation block
@@ -40,8 +42,8 @@ RAIN_MANUAL_RUN_SECS    = 10.0    # Seconds a user-requested manual run may cont
 AUTO_MODE_HOLD_SECS     = 3600.0  # Keep a user-selected Auto mode for one hour
 RAIN_SHELTERED_ZONES    = frozenset({"Side Bed", "Greenhouse"})
 
-# Per-plant and per-soil levels, kept for reference but not used: the study
-# uses a fixed 35/65 threshold for every zone (see moisture_levels below).
+# Full app only: Auto levels by plant type, shifted by soil type. Study mode
+# ignores these and uses the fixed 35/65 levels (see moisture_levels below).
 # (start below %, stop at %) by plant type, shifted by soil type.
 PLANT_MOISTURE_LEVELS = {
     "Vegetables":   (45.0, 75.0),
@@ -58,13 +60,27 @@ SOIL_MOISTURE_OFFSET = {
 }
 
 
-def moisture_levels(plant_type: Optional[str], soil_type: Optional[str]) -> Tuple[float, float]:
+def default_levels(study_mode: bool = False) -> Tuple[float, float]:
+    """Levels for a zone with no plant type: 35/65 in study mode, else 40/70."""
+    if study_mode:
+        return STUDY_DRY_THRESHOLD, STUDY_STOP_THRESHOLD
+    return SOIL_DRY_THRESHOLD, SOIL_STOP_THRESHOLD
+
+
+def moisture_levels(plant_type: Optional[str], soil_type: Optional[str],
+                    study_mode: bool = False) -> Tuple[float, float]:
     """Return (start-watering-below %, stop-at %) for a zone.
 
-    The study uses a fixed 35/65 threshold for every zone, so plant and soil
-    type are accepted (and still saved and shown) but do not change the levels.
+    In study mode every zone uses the fixed 35/65 levels: plant and soil type
+    are still saved and shown but do not change watering. In the full app the
+    plant type sets the levels (40/70 when unset) and the soil type shifts
+    them, e.g. Vegetables on Clay waters below 50% and stops at 80%.
     """
-    return SOIL_DRY_THRESHOLD, SOIL_STOP_THRESHOLD
+    if study_mode:
+        return default_levels(True)
+    dry, stop = PLANT_MOISTURE_LEVELS.get(plant_type or "", default_levels(False))
+    offset = SOIL_MOISTURE_OFFSET.get(soil_type or "", 0.0)
+    return dry + offset, stop + offset
 
 
 # ────────────────────────────────────────────────────
@@ -89,8 +105,12 @@ class IrrigationDecision:
 class IrrigationController:
     """Stateful controller that owns zone on/off states and makes decisions."""
 
-    def __init__(self, zones: List[str], geofence_enabled: bool = True, shared_switch: bool = False):
+    def __init__(self, zones: List[str], geofence_enabled: bool = True, shared_switch: bool = False,
+                 study_mode: bool = False):
         self.zones = list(zones)
+        # Study mode fixes Auto at 35/65 for every zone; the full app sets each
+        # zone's levels from its plant and soil type (see moisture_levels).
+        self._study_mode = study_mode
         self._sheltered = set(RAIN_SHELTERED_ZONES) & set(self.zones)
         self._levels: Dict[str, Tuple[float, float]] = {}
         # _zone_states is the valve: True while the zone is actually watering.
@@ -276,6 +296,18 @@ class IrrigationController:
                 if not self._mode_locked:
                     self._apply_gps_mode_locked()
 
+    @property
+    def study_mode(self) -> bool:
+        return self._study_mode
+
+    def _zone_levels(self, zone: str) -> Tuple[float, float]:
+        return self._levels.get(zone, default_levels(self._study_mode))
+
+    def zone_levels(self) -> Dict[str, Tuple[float, float]]:
+        """(start below %, stop at %) for every zone, as Auto uses them."""
+        with self._state_lock:
+            return {z: self._zone_levels(z) for z in self.zones}
+
     def set_zones(self, zones: List[str], sheltered=(), types: Optional[Dict[str, Tuple]] = None,
                   default_switch: bool = True):
         """Switch to a new set of zones (e.g. when the active garden changes).
@@ -285,7 +317,8 @@ class IrrigationController:
         with self._state_lock:
             zones = list(zones)
             self._levels = {
-                zone: moisture_levels(*(types or {}).get(zone, (None, None))) for zone in zones
+                zone: moisture_levels(*(types or {}).get(zone, (None, None)), study_mode=self._study_mode)
+                for zone in zones
             }
             if zones == self.zones and set(sheltered) == self._sheltered:
                 return
@@ -532,7 +565,7 @@ class IrrigationController:
                 continue
 
             # Auto mode
-            dry_level, stop_level = self._levels.get(zone, (SOIL_DRY_THRESHOLD, SOIL_STOP_THRESHOLD))
+            dry_level, stop_level = self._zone_levels(zone)
             sheltered = zone in self._sheltered
             needs       = moisture < dry_level
             should_stop = moisture >= stop_level
@@ -723,9 +756,7 @@ class IrrigationController:
                 "zones":                 list(self.zones),
                 "sheltered_zones":       sorted(self._sheltered),
                 "zone_levels":           {
-                    z: {"dry": self._levels.get(z, (SOIL_DRY_THRESHOLD, SOIL_STOP_THRESHOLD))[0],
-                        "stop": self._levels.get(z, (SOIL_DRY_THRESHOLD, SOIL_STOP_THRESHOLD))[1]}
-                    for z in self.zones
+                    z: dict(zip(("dry", "stop"), self._zone_levels(z))) for z in self.zones
                 },
                 "zone_states":           self.zone_states,
                 "zone_switch":           dict(self._switch_for_mode()),
