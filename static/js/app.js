@@ -118,21 +118,14 @@ function renderWeatherCards() {
   if (tank) {
     $("tank-pct").textContent   = `${tank.level}%`;
     $("tank-litres").textContent= `${tank.litres} L / ${tank.capacity} L`;
-    const captured = Number(tank.rainwater_collected_litres || 0).toFixed(1);
-    $("tank-source").textContent = tank.is_raining === true
-      ? `Collecting rainwater · ${captured} L caught`
-      : tank.is_raining === false
-        ? `${tank.awaiting_rain ? "Waiting for rain" : `Last fill: ${tank.last_fill_source || "Not recorded"}`} · ${captured} L rain caught`
-        : "Rain status unavailable";
+    // The card shows the level only; fill, rain and cost details are in the ⓘ popover.
+    // A tank-low choice the user made (mains / wait for rain) stays visible.
     const ctl = state.controller || {};
-    if (ctl.water_source === "mains") {
-      $("tank-source").textContent = "Watering from mains (tank low)";
-    } else if (ctl.waiting_for_rain) {
-      $("tank-source").textContent = "Waiting for rain — watering paused";
-    }
-    $("tank-cost").textContent = tank.water_tariff_gbp_per_m3 == null
-      ? "Mains tariff not set"
-      : `${tank.water_supplier ? `${tank.water_supplier} · ` : ""}£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)}/m³ · mains cost £${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`;
+    const status = ctl.water_source === "mains" ? "Watering from mains (tank low)"
+      : ctl.waiting_for_rain ? "Waiting for rain — watering paused" : "";
+    $("tank-status").textContent = status;
+    $("tank-status").classList.toggle("hidden", !status);
+    updateTankInfo();
     $("card-tank").className    = "card " + (tank.level < 10 ? "danger" : tank.level < 25 ? "warn" : "");
     $("tank-choice").classList.toggle("hidden", !ctl.tank_low_prompt);
   }
@@ -669,10 +662,6 @@ function renderSensorSection() {
   // Tank
   const tankCard = document.createElement("div");
   tankCard.className = "detail-card";
-  const tariffText = tank.water_tariff_gbp_per_m3 == null
-    ? "Not set"
-    : `£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)} / m³`;
-  const lastCostText = tank.last_fill_cost_gbp == null ? "Unknown — set the meter rate" : `£${Number(tank.last_fill_cost_gbp).toFixed(4)}`;
   tankCard.innerHTML = `
     <div class="detail-card-title">🪣 Rainwater tank</div>
     <div class="tank-visual">
@@ -685,15 +674,13 @@ function renderSensorSection() {
     <div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">${tank.status}</span></div>
     <div class="detail-row"><span class="detail-key">Active zones</span><span class="detail-val">${tank.active_zones}</span></div>
     <div class="detail-row"><span class="detail-key">Watering from</span><span class="detail-val">${tank.water_source === "mains" ? "Mains" : "Rainwater tank"}</span></div>
-    <div class="detail-row"><span class="detail-key">Last fill source</span><span class="detail-val">${escapeHtml(tank.last_fill_source || "Not recorded")}</span></div>
-    <div class="detail-row"><span class="detail-key">Last fill volume</span><span class="detail-val">${Number(tank.last_fill_litres || 0).toFixed(1)} L</span></div>
-    <div class="detail-row"><span class="detail-key">Rainwater caught</span><span class="detail-val">${Number(tank.rainwater_collected_litres || 0).toFixed(1)} L</span></div>
-    <div class="detail-row"><span class="detail-key">Last mains cost estimate</span><span class="detail-val">${lastCostText}</span></div>
-    <div class="detail-row"><span class="detail-key">Mains rate</span><span class="detail-val">${tariffText}</span></div>
-    <div class="detail-row"><span class="detail-key">Mains cost estimate this session</span><span class="detail-val">${tank.water_tariff_gbp_per_m3 == null ? "Unknown — tariff not set" : `£${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`}</span></div>
-    <br/><button class="btn btn-sm btn-outline" onclick="refillTank()">↺ Top up from mains</button>`;
+    <div class="tank-actions" data-tank-info-box>
+      <button class="btn btn-sm btn-outline" onclick="refillTank()">↺ Top up from mains</button>
+      <button class="info-btn" type="button" data-tank-info="sensors" aria-label="Tank details" aria-expanded="false" aria-controls="tank-info-popover" aria-describedby="tank-info-popover">ⓘ</button>
+    </div>`;
 
   grid.appendChild(tankCard);
+  reanchorTankInfo();
 
   for (const [name, data] of orderedZoneEntries(zones)) {
     const label = displayZoneLabel(name);
@@ -1093,7 +1080,155 @@ function navigate(section) {
   };
   $("page-title").textContent = titles[section] || section;
   if (section === "notifications") { state.notifications; updateBadge(); }
-  if (window.innerWidth < 768) $("sidebar").classList.remove("open");
+  setMenuOpen(false);
+}
+
+// ─── Tank details ⓘ popover (dashboard tank card and Sensors page) ───
+const tankInfo = { anchor: null, pinned: false };   // anchor: "dashboard" | "sensors"
+
+function tankInfoText(tank) {
+  const captured = Number(tank.rainwater_collected_litres || 0).toFixed(1);
+  const fill = tank.is_raining === true
+    ? `Collecting rainwater · ${captured} L caught`
+    : tank.is_raining === false
+      ? `${tank.awaiting_rain ? "Waiting for rain" : `Last fill: ${tank.last_fill_source || "Not recorded"}`} · ${captured} L rain caught`
+      : `Rain status unavailable · ${captured} L rain caught`;
+  const cost = tank.water_tariff_gbp_per_m3 == null
+    ? "Mains tariff not set"
+    : `${tank.water_supplier ? `${tank.water_supplier} · ` : ""}£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)}/m³ · mains cost £${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`;
+  const lastFill = `Last fill volume: ${Number(tank.last_fill_litres || 0).toFixed(1)} L`;
+  const lastCost = tank.last_fill_cost_gbp == null
+    ? "Last mains top-up cost: unknown — set the meter rate"
+    : `Last mains top-up cost: £${Number(tank.last_fill_cost_gbp).toFixed(4)}`;
+  return [fill, cost, lastFill, lastCost];
+}
+
+function updateTankInfo() {
+  const pop = $("tank-info-popover"), tank = state.sensors?.tank;
+  if (!pop || !tank) return;
+  const [fill, cost, lastFill, lastCost] = tankInfoText(tank);
+  pop.innerHTML = `<div class="info-popover-title">Tank details</div>
+    <p>${escapeHtml(fill)}</p><p>${escapeHtml(cost)}</p>
+    <p class="info-popover-muted">${escapeHtml(lastFill)}<br>${escapeHtml(lastCost)}</p>`;
+  if (tankInfo.anchor) requestAnimationFrame(() => tankInfo.anchor && positionTankInfo());
+}
+
+function tankInfoButton(anchor) {
+  return document.querySelector(`[data-tank-info="${anchor}"]`);
+}
+
+function openTankInfo(button, pinned) {
+  const anchor = button.dataset.tankInfo;
+  if (tankInfo.anchor && tankInfo.anchor !== anchor) closeTankInfo(false);
+  tankInfo.anchor = anchor;
+  tankInfo.pinned = tankInfo.pinned || pinned;
+  updateTankInfo();
+  $("tank-info-popover").hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  positionTankInfo();
+}
+
+function closeTankInfo(returnFocus) {
+  const button = tankInfo.anchor && tankInfoButton(tankInfo.anchor);
+  $("tank-info-popover").hidden = true;
+  if (button) {
+    button.setAttribute("aria-expanded", "false");
+    if (returnFocus) button.focus();
+  }
+  tankInfo.anchor = null;
+  tankInfo.pinned = false;
+}
+
+/* Place the popover below the tank card (dashboard) or its ⓘ button (Sensors page),
+   so it never covers the tank level, kept 8px inside the screen on every side. */
+function positionTankInfo() {
+  const pop = $("tank-info-popover");
+  const button = tankInfoButton(tankInfo.anchor);
+  if (!button || !button.offsetParent) { closeTankInfo(false); return; }
+  const b = button.getBoundingClientRect();
+  const box = (button.closest("[data-tank-info-box]") || button).getBoundingClientRect();
+  const width = pop.offsetWidth, height = pop.offsetHeight, margin = 8;
+  let left = Math.min(Math.max(b.right - width, margin), window.innerWidth - width - margin);
+  let top = box.bottom + 6;
+  if (top + height > window.innerHeight - margin && box.top - height - 6 >= margin) top = box.top - height - 6;
+  pop.style.left = `${Math.max(left, margin)}px`;
+  pop.style.top = `${top}px`;
+}
+
+/* The Sensors tank card is rebuilt on each update: point an open popover at the new button. */
+function reanchorTankInfo() {
+  if (tankInfo.anchor !== "sensors") return;
+  const button = tankInfoButton("sensors");
+  // Position after this render finishes: the cards below are still being rebuilt.
+  if (button) { button.setAttribute("aria-expanded", "true"); requestAnimationFrame(positionTankInfo); }
+  else closeTankInfo(false);
+}
+
+function bindTankInfo() {
+  const canHover = window.matchMedia("(hover: hover)").matches;
+  document.addEventListener("click", event => {
+    const button = event.target.closest("[data-tank-info]");
+    if (button) {                       // tap, click, Enter or Space
+      if (tankInfo.anchor === button.dataset.tankInfo && tankInfo.pinned) closeTankInfo(false);
+      else openTankInfo(button, true);
+      return;
+    }
+    if (tankInfo.anchor && !event.target.closest("#tank-info-popover")) closeTankInfo(false);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && tankInfo.anchor) {
+      event.stopPropagation();
+      closeTankInfo(document.activeElement?.closest?.("[data-tank-info]") != null);
+    }
+  }, true);
+  if (canHover) {
+    document.addEventListener("mouseover", event => {
+      const button = event.target.closest("[data-tank-info]");
+      if (button && !tankInfo.pinned) openTankInfo(button, false);
+    });
+    document.addEventListener("mouseout", event => {
+      const button = event.target.closest("[data-tank-info]");
+      if (button && !tankInfo.pinned && !button.contains(event.relatedTarget)) closeTankInfo(false);
+    });
+  }
+  window.addEventListener("resize", () => tankInfo.anchor && positionTankInfo());
+  window.addEventListener("scroll", () => tankInfo.anchor && positionTankInfo(), { passive: true });
+}
+
+// ─── Hamburger menu (slide-in drawer at every width) ───
+function setMenuOpen(open) {
+  const sidebar = $("sidebar"), button = $("hamburger");
+  if (!sidebar || sidebar.classList.contains("open") === open) return;
+  sidebar.classList.toggle("open", open);
+  $("sidebar-backdrop").classList.toggle("open", open);
+  sidebar.inert = !open;                       // closed: off screen and out of the tab order
+  button.setAttribute("aria-expanded", String(open));
+  // Lock page scroll; pad by the scrollbar's width so the page does not shift.
+  const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+  document.body.style.paddingRight = open && scrollbar > 0 ? `${scrollbar}px` : "";
+  document.body.classList.toggle("menu-open", open);
+  if (open) {
+    // Wait a frame so the drawer is visible before moving focus into it. Focus
+    // goes to the close button: some browsers will not focus links from script.
+    requestAnimationFrame(() => $("sidebar-close").focus());
+  } else if (!document.activeElement || document.activeElement === document.body
+             || sidebar.contains(document.activeElement)) {
+    button.focus();
+  }
+}
+
+/* Keep Tab inside the open drawer; Escape closes it. */
+function handleMenuKeys(event) {
+  const sidebar = $("sidebar");
+  if (!sidebar.classList.contains("open")) return;
+  if (event.key === "Escape") { event.preventDefault(); setMenuOpen(false); return; }
+  if (event.key !== "Tab") return;
+  const items = [...sidebar.querySelectorAll("a[href], button:not([disabled])")]
+    .filter(el => el.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 }
 
 // ─── Theme ───────────────────────────────────────
@@ -1364,6 +1499,7 @@ function renderGardenProfile(user) {
   wrap.classList.toggle("hidden", state.gardens.length < 2);
   renderTankSettingsEditor();
   renderSettingsSection();
+  renderSettingsZones();
 }
 
 function displayZoneLabel(zoneId) {
@@ -1539,6 +1675,127 @@ function readZoneEditor(container) {
     plant_type: row.querySelector("[data-zone-plant]").value || null,
     soil_type: row.querySelector("[data-zone-soil]").value || null,
   }));
+}
+
+/* ── Settings → Garden Zones: list, remove and "Add zone" (full app only) ── */
+function renderSettingsZones() {
+  const list = $("settings-zone-list");
+  if (!list) return;
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  const zones = garden?.zones || [];
+  $("settings-zones-garden").textContent = garden?.name || "your garden";
+  $("settings-zones-count").textContent = `${zones.length} of ${MAX_ZONES} zones`;
+  list.replaceChildren(...zones.map(zone => {
+    const item = document.createElement("li");
+    item.className = "settings-zone-item";
+    const text = document.createElement("span");
+    const details = [zone.plant_type, zone.soil_type].filter(Boolean).join(" · ");
+    text.innerHTML = `<strong>${escapeHtml(zone.name)}</strong>${details ? ` <small>${escapeHtml(details)}${zone.sheltered ? " · sheltered" : ""}</small>` : ""}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn-sm btn-ghost";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${zone.name}`);
+    remove.disabled = zones.length <= 1;                    // a garden keeps at least one zone
+    if (remove.disabled) remove.title = "A garden needs at least one zone.";
+    remove.addEventListener("click", () => removeSettingsZone(zone.name));
+    item.append(text, remove);
+    return item;
+  }));
+  const plant = $("add-zone-plant"), soil = $("add-zone-soil");
+  if (!plant.options.length) {
+    plant.replaceChildren(...PLANT_TYPES.map(t => new Option(t, t)));
+    soil.replaceChildren(...SOIL_TYPES.map(t => new Option(t, t)));
+    plant.value = PLANT_TYPES.includes(state.plantType) ? state.plantType : PLANT_TYPES[0];
+    soil.value = SOIL_TYPES.includes(state.soilType) ? state.soilType : "Loamy";
+  }
+  const full = zones.length >= MAX_ZONES;
+  for (const id of ["add-zone-name", "add-zone-plant", "add-zone-soil", "add-zone-sheltered", "add-zone-btn"]) {
+    $(id).disabled = full || !garden;
+  }
+  $("add-zone-btn").title = full ? `This garden already has ${MAX_ZONES} zones.` : "";
+  if (full) setAddZoneFeedback(`This garden has the maximum of ${MAX_ZONES} zones. Remove one to add another.`, "");
+}
+
+function setAddZoneFeedback(message, kind) {
+  const feedback = $("add-zone-feedback");
+  feedback.className = `loc-feedback${kind ? " " + kind : ""}`;
+  feedback.textContent = message;
+}
+
+function zonePayload(zone) {
+  return { name: zone.name, sheltered: Boolean(zone.sheltered),
+           plant_type: zone.plant_type || null, soil_type: zone.soil_type || null };
+}
+
+async function addSettingsZone(event) {
+  event.preventDefault();
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  if (!garden) return;
+  const zones = garden.zones || [];
+  const name = $("add-zone-name").value.split(/\s+/).filter(Boolean).join(" ");
+  if (!name) { setAddZoneFeedback("Enter a name for the new zone.", "error"); $("add-zone-name").focus(); return; }
+  if (zones.some(z => z.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    setAddZoneFeedback(`${garden.name} already has a zone called “${name}”. Use a different name.`, "error");
+    $("add-zone-name").focus();
+    return;
+  }
+  if (zones.length >= MAX_ZONES) { setAddZoneFeedback(`A garden can have up to ${MAX_ZONES} zones.`, "error"); return; }
+  const added = { name, sheltered: $("add-zone-sheltered").checked,
+                  plant_type: $("add-zone-plant").value, soil_type: $("add-zone-soil").value };
+  const ok = await postGardenZones(garden, [...zones.map(zonePayload), added], $("add-zone-btn"),
+                                   `Adding ${name}…`, `${name} added to ${garden.name}`);
+  if (ok) {
+    $("add-zone-name").value = "";
+    $("add-zone-sheltered").checked = false;
+  }
+}
+
+async function removeSettingsZone(zoneName) {
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  const zones = garden?.zones || [];
+  if (!garden || zones.length <= 1) return;
+  if (!confirm(`Remove ${zoneName} from ${garden.name}? Its plant and soil settings will be lost.`)) return;
+  await postGardenZones(garden, zones.filter(z => z.name !== zoneName).map(zonePayload), null,
+                        `Removing ${zoneName}…`, `${zoneName} removed from ${garden.name}`);
+}
+
+/* Save a garden's full zone list, then refresh the dashboard, garden panel and controller view. */
+async function postGardenZones(garden, zones, button, busyText, doneText) {
+  if (button) button.disabled = true;
+  setAddZoneFeedback(busyText, "loading");
+  try {
+    const response = await fetch(`${API_BASE}/api/gardens/${garden.id}/zones`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ zones }),
+    });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "Could not save zones.");
+    renderGardenProfile(body.user);
+    await refreshStatusAfterZoneChange(garden);
+    setAddZoneFeedback(doneText, "success");
+    showToast(doneText, "success");
+    return true;
+  } catch (error) {
+    setAddZoneFeedback(error.message || "Could not save zones.", "error");
+    return false;
+  } finally {
+    if (button) renderSettingsZones();     // re-applies the 8-zone limit to the button
+  }
+}
+
+async function refreshStatusAfterZoneChange(garden) {
+  if (garden.id !== state.activeGardenId) return;
+  const statusResponse = await fetch(`${API_BASE}/api/status`, { credentials: "include" });
+  if (!statusResponse.ok) return;
+  const status = await statusResponse.json();
+  state.weather = status.weather;
+  state.sensors = status.sensors;
+  state.controller = status.controller;
+  renderAll();
+  renderGardenHero(state.controller?.active_zones || []);
 }
 
 async function saveGardenZones(garden, editorEl, feedback, button) {
@@ -2198,13 +2455,11 @@ document.addEventListener("DOMContentLoaded", () => {
   );
 
   // Hamburger
-  $("hamburger").addEventListener("click", () => $("sidebar").classList.toggle("open"));
-  document.addEventListener("click", e => {
-    const sb = $("sidebar");
-    if (window.innerWidth < 768 && sb.classList.contains("open")
-        && !sb.contains(e.target) && !$("hamburger").contains(e.target))
-      sb.classList.remove("open");
-  });
+  $("hamburger").addEventListener("click", () => setMenuOpen(!$("sidebar").classList.contains("open")));
+  $("sidebar-close").addEventListener("click", () => setMenuOpen(false));
+  $("sidebar-backdrop").addEventListener("click", () => setMenuOpen(false));
+  document.addEventListener("keydown", handleMenuKeys);
+  bindTankInfo();
 
   // Theme toggle
   $("theme-btn").addEventListener("click", toggleTheme);
@@ -2214,10 +2469,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("auth-form").addEventListener("submit", submitAccount);
   $("onboarding-form").addEventListener("submit", submitOnboarding);
   $("edit-zones-profile-btn").addEventListener("click", () => navigate("profile"));
+  $("add-zone-form").addEventListener("submit", addSettingsZone);
   $("tank-settings-form").addEventListener("submit", saveTankSettings);
   $("add-onboarding-garden").addEventListener("click", () => addOnboardingGarden());
   $("profile-btn").addEventListener("click", () => navigate("profile"));
-  $("sidebar-logout-btn").addEventListener("click", logout);
+  $("sidebar-logout-btn").addEventListener("click", () => { setMenuOpen(false); logout(); });
   $("profile-logout-btn").addEventListener("click", logout);
   $("active-garden-select").addEventListener("change", event => changeActiveGarden(event.target.value));
 

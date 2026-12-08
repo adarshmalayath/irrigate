@@ -602,8 +602,12 @@ def api_save_garden_zones(garden_id):
     if error:
         return jsonify({"ok": False, "error": error}), 400
     if STUDY_MODE:
-        # Study mode shows one zone: change only the plant/soil type of the
-        # zones sent, and keep every other zone of the garden as it is.
+        # Study mode shows one zone: zones cannot be added, and only the
+        # plant/soil type of the zones sent changes; every other zone of the
+        # garden stays as it is.
+        existing = {z["name"].casefold() for z in garden["zones"]}
+        if any(z["name"].casefold() not in existing for z in zones):
+            return jsonify({"ok": False, "error": "Zones cannot be added in study mode."}), 403
         sent = {z["name"].casefold(): z for z in zones}
         zones = [
             {**z, "plant_type": sent[z["name"].casefold()]["plant_type"],

@@ -882,3 +882,115 @@ body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
 .tank-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .tank-choice-label { width: 100%; font-size: .75rem; font-weight: 700; color: var(--warning); }
 .notif-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+/* ── Card sizing ──
+   Stat cards: flex rows, so a short last row stretches instead of leaving a
+   gap; cards in a row share one height. The rainwater tank card has the most
+   text, so it takes a full row of its own. */
+.card-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; }
+.card-row > .card { flex: 1 1 160px; min-width: 0; }
+.card-row > #card-tank { flex-basis: 100%; padding-right: 56px; }
+.card-body { min-width: 0; }
+.card-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#card-tank .card-sub { overflow-wrap: anywhere; }
+
+/* Zone cards: room for the controls, one column on a phone. */
+.zones-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+.zone-control-row .segmented { width: 176px; flex: none; }
+.zone-control-row .segmented button { flex: 1; min-width: 0; padding: 8px 10px; }
+.zone-soil-row select { width: 176px; max-width: 60%; flex: none; }
+.moisture-arc { width: 96px; height: 96px; }
+.moisture-pct { font-size: .95rem; white-space: nowrap; }
+.zone-title { min-width: 0; }
+.zone-header { align-items: flex-start; gap: 10px; }
+.zone-badge { flex: none; }
+
+/* Sensor reading cards: same padding as the stat cards. */
+.sensor-reading-card { padding: 16px; }
+.sensor-reading-card .detail-card-title { margin-bottom: 10px; }
+
+@media (max-width: 768px) {
+  .zones-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  /* Two stat cards per row: icon above the text so the value has the full width. */
+  .card-row { gap: 12px; }
+  .card-row > .card { flex-basis: 140px; flex-direction: column; gap: 6px; padding: 14px; }
+  .card-row > #card-tank { flex-direction: row; gap: 12px; padding-right: 52px; }
+  .card-icon { font-size: 1.4rem; margin-top: 0; }
+  .card-value { font-size: 1.3rem; }
+  /* Weather readings: two per row instead of one tall card each. */
+  #weather-sensor-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  #weather-sensor-grid .detail-card { padding: 14px; }
+  #weather-sensor-grid .sensor-reading-value { font-size: 1.15rem; }
+  #weather-sensor-grid .detail-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+
+/* ── Hamburger menu: the sidebar is a slide-in drawer at every width ── */
+.main { margin-left: 0; }
+.hamburger { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+.sidebar {
+  width: min(var(--sidebar-w), 85vw); z-index: 300;
+  transform: translateX(-100%); visibility: hidden;
+  transition: transform .25s ease, visibility 0s linear .25s, background var(--transition);
+}
+.sidebar.open {
+  transform: translateX(0); visibility: visible; box-shadow: var(--shadow-md);
+  transition: transform .25s ease, visibility 0s, background var(--transition);
+}
+.sidebar-close {
+  margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--text-muted); font-size: 1rem; cursor: pointer;
+}
+.sidebar-close:hover { background: var(--surface2); color: var(--text); }
+.sidebar-close:focus-visible, .hamburger:focus-visible, .nav-item:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.sidebar-backdrop {
+  position: fixed; inset: 0; z-index: 250; background: rgba(0, 0, 0, .5);
+  opacity: 0; pointer-events: none; transition: opacity .25s ease;
+}
+.sidebar-backdrop.open { opacity: 1; pointer-events: auto; }
+body.menu-open { overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .sidebar.open, .sidebar-backdrop { transition: none; }
+}
+
+/* ── Settings → Garden Zones: zone list and Add zone ── */
+.settings-zone-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.settings-zone-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); font-size: .82rem; }
+.settings-zone-item span { min-width: 0; overflow-wrap: anywhere; }
+.settings-zone-item small { color: var(--text-muted); font-size: .74rem; }
+.settings-zone-item .btn { flex: none; }
+.add-zone-form { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.add-zone-title { font-weight: 600; font-size: .88rem; }
+.add-zone-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.add-zone-form .zone-sheltered { white-space: normal; }
+.add-zone-form .btn { justify-self: start; }
+.add-zone-form :disabled { opacity: .55; cursor: not-allowed; }
+#add-zone-feedback:empty { display: none; }
+
+/* ── Tank details ⓘ button and popover ── */
+.info-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 50%;
+  background: var(--surface2); color: var(--text-muted); font: 600 .95rem/1 inherit; cursor: pointer;
+}
+.info-btn:hover, .info-btn[aria-expanded="true"] { color: var(--info); border-color: var(--info); }
+.info-btn:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.detail-card-title .info-btn { margin-left: auto; }
+.card-row > #card-tank { padding-right: 92px; }
+.tank-info-btn { position: absolute; top: 12px; right: 50px; }
+.tank-status { color: var(--warning); font-weight: 600; }
+.info-popover {
+  position: fixed; z-index: 400; width: min(300px, calc(100vw - 16px));
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow-md);
+  font-size: .8rem; line-height: 1.45;
+}
+.info-popover[hidden] { display: none; }
+.info-popover p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.info-popover-title { font-weight: 700; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.info-popover-muted { color: var(--text-muted); font-size: .74rem; }
+@media (max-width: 480px) {
+  .card-row > #card-tank { padding-right: 88px; }
+}
+.tank-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }

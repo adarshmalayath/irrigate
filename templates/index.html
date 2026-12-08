@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🌿 Irrigate — Smart Garden</title>
-  <link rel="stylesheet" href="static/css/style.css?v=study-3" />
+  <link rel="stylesheet" href="static/css/style.css?v=study-7" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
@@ -74,10 +74,11 @@
 <!-- ══════════════════════════════════════════
      SIDEBAR
 ═══════════════════════════════════════════ -->
-<aside class="sidebar" id="sidebar">
+<aside class="sidebar" id="sidebar" aria-label="Main menu" inert>
   <div class="sidebar-logo">
     <span class="logo-icon">🌿</span>
     <span class="logo-text">Irrigate</span>
+    <button class="sidebar-close" id="sidebar-close" type="button" aria-label="Close menu">✕</button>
   </div>
 
   <nav class="sidebar-nav">
@@ -118,6 +119,7 @@
     <button class="sidebar-logout-btn" id="sidebar-logout-btn" type="button"><span aria-hidden="true">↪</span> Log out</button>
   </div>
 </aside>
+<div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
 
 <!-- ══════════════════════════════════════════
      MAIN CONTENT
@@ -126,7 +128,7 @@
 
   <!-- Top bar -->
   <header class="topbar">
-    <button class="hamburger" id="hamburger" aria-label="Toggle sidebar">☰</button>
+    <button class="hamburger" id="hamburger" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><span aria-hidden="true">☰</span></button>
     <div class="topbar-title" id="page-title">Dashboard</div>
     <div class="topbar-actions">
       <div class="connection-dot" id="conn-dot" title="Disconnected"></div>
@@ -232,20 +234,20 @@
           <div class="card-sub" id="precip-sub">Next 24h forecast</div>
         </div>
       </div>
-      <div class="card" id="card-tank">
+      <div class="card" id="card-tank" data-tank-info-box>
         <div class="card-icon">🪣</div>
         <div class="card-body">
           <div class="card-label">Rainwater tank</div>
           <div class="card-value" id="tank-pct">--%</div>
           <div class="card-sub" id="tank-litres">-- L</div>
-          <div class="card-sub" id="tank-source">Water source unavailable</div>
-          <div class="card-sub" id="tank-cost">Mains tariff not set</div>
+          <div class="card-sub tank-status hidden" id="tank-status"></div>
           <div class="tank-choice hidden" id="tank-choice">
             <span class="tank-choice-label">Tank low — what next?</span>
             <button class="btn btn-sm btn-primary" type="button" data-tank-choice="mains">Top up from mains</button>
             <button class="btn btn-sm btn-outline" type="button" data-tank-choice="wait">Wait for rain</button>
           </div>
         </div>
+        <button class="info-btn tank-info-btn" type="button" data-tank-info="dashboard" aria-label="Tank details" aria-expanded="false" aria-controls="tank-info-popover" aria-describedby="tank-info-popover">ⓘ</button>
         <button class="refill-btn" id="refill-btn" title="Top up from mains">↺</button>
       </div>
     </div>
@@ -423,10 +425,24 @@
         </button>
       </div>
 
-      <div class="settings-card full-only">
+      <div class="settings-card full-only" id="settings-zones-card">
         <div class="settings-card-title">🌱 Garden Zones</div>
-        <p class="settings-desc">Each garden has its own zones. Add, rename or remove them from the garden cards in My Profile.</p>
-        <button class="btn btn-sm btn-primary" type="button" id="edit-zones-profile-btn">Edit zones in My Profile</button>
+        <p class="settings-desc">Zones in <strong id="settings-zones-garden">your garden</strong> · <span id="settings-zones-count">0 of 8 zones</span></p>
+        <ul class="settings-zone-list" id="settings-zone-list"></ul>
+        <form id="add-zone-form" class="add-zone-form" novalidate>
+          <div class="add-zone-title">Add zone</div>
+          <label class="zone-name-field">Zone name
+            <input type="text" class="loc-input" id="add-zone-name" maxlength="40" required placeholder="e.g. Veg patch" autocomplete="off" />
+          </label>
+          <div class="add-zone-types">
+            <label class="zone-name-field">Plant type <select class="loc-input" id="add-zone-plant"></select></label>
+            <label class="zone-name-field">Soil type <select class="loc-input" id="add-zone-soil"></select></label>
+          </div>
+          <label class="zone-sheltered"><input type="checkbox" id="add-zone-sheltered" /> Sheltered (rain can’t reach it, e.g. a greenhouse)</label>
+          <button class="btn btn-sm btn-primary" type="submit" id="add-zone-btn">＋ Add zone</button>
+          <div class="loc-feedback" id="add-zone-feedback" role="status" aria-live="polite"></div>
+        </form>
+        <button class="btn btn-sm btn-outline" type="button" id="edit-zones-profile-btn">Rename or edit zones in My Profile</button>
       </div>
 
       <div class="settings-card">
@@ -626,6 +642,9 @@
   </div>
 </div>
 
-<script src="static/js/app.js?v=study-3"></script>
+<!-- Tank details popover, shared by the dashboard tank card and the Sensors page -->
+<div class="info-popover" id="tank-info-popover" role="tooltip" hidden></div>
+
+<script src="static/js/app.js?v=study-7"></script>
 </body>
 </html>
