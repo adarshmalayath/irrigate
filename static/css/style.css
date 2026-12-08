@@ -994,3 +994,62 @@ body.menu-open { overflow: hidden; }
   .card-row > #card-tank { padding-right: 88px; }
 }
 .tank-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+
+/* ── Login, register and onboarding: the dashboard's blue instead of green ──
+   Every blue comes from --info (the dashboard accent: #42a5f5 dark, #1976d2 light).
+   Inside these screens --accent points at it too, so the shared buttons
+   (.btn-primary, .btn-outline) turn blue here and nowhere else. The screens keep
+   their own dark background, so the neutral text/surface colours are the
+   dashboard's dark-theme slate values rather than the old green-tinted greys. */
+.auth-shell,
+.onboarding-shell {
+  --accent: var(--info);
+  --accent-light: var(--info-light);
+  --auth-blue-text: color-mix(in srgb, var(--info) 72%, #fff);   /* readable on the dark card */
+  --auth-blue-soft: color-mix(in srgb, var(--info) 18%, transparent);
+  --auth-line: color-mix(in srgb, var(--info) 16%, transparent);
+  color: #e6edf7;
+  background: radial-gradient(ellipse at 16% 12%, color-mix(in srgb, var(--info) 24%, transparent), transparent 38%),
+              radial-gradient(ellipse at 90% 82%, color-mix(in srgb, var(--info) 16%, transparent), transparent 40%), #080d18;
+}
+.auth-orb-one { background: radial-gradient(circle, color-mix(in srgb, var(--info) 36%, transparent), transparent 70%); }
+.auth-orb-two { background: radial-gradient(circle, color-mix(in srgb, var(--info) 28%, transparent), transparent 72%); }
+.auth-leaf-mark, .auth-brand span { filter: hue-rotate(95deg) saturate(1.2); }   /* green leaf emoji → blue */
+.auth-card,
+.onboarding-card { border-color: var(--auth-line); background: rgba(17, 24, 39, .92); }
+.auth-brand { color: var(--auth-blue-text); }
+.auth-eyebrow { color: var(--auth-blue-text); }
+.auth-card h1,
+.onboarding-head h1 { color: #e6edf7; }
+.auth-intro { color: #9aa9bd; }
+.auth-tabs { border-color: var(--auth-line); background: rgba(3, 7, 18, .45); }
+.auth-tab { color: #9aa9bd; }
+.auth-tab:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.auth-tab.active { color: #fff; background: color-mix(in srgb, var(--info) 38%, #111827); }
+.auth-field { color: #c3cfdf; }
+.auth-field input,
+.auth-field select { border-color: color-mix(in srgb, var(--info) 20%, transparent); color: #e6edf7; background: #0b1220; }
+.auth-field input::placeholder { color: #6b7a90; }
+.auth-field input:focus,
+.auth-field select:focus { border-color: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 22%, transparent); }
+.auth-field select option { color: #e6edf7; background: #0b1220; }
+.auth-footnote { color: #8796ab; }
+.auth-shell .btn:focus-visible,
+.onboarding-shell .btn:focus-visible { outline: 2px solid var(--auth-blue-text); outline-offset: 2px; }
+.onboarding-step { color: #8796ab; }
+.onboarding-step span:first-child { color: var(--auth-blue-text); }
+.onboarding-step i { background: var(--auth-line); }
+.onboarding-location-heading h2 { color: #e6edf7; }
+.onboarding-location-heading p { color: #9aa9bd; }
+.onboarding-shell .location-count { color: var(--auth-blue-text); background: var(--auth-blue-soft); }
+.onboarding-shell .setup-garden-card { border-color: var(--auth-line); background: rgba(3, 7, 18, .42); }
+.onboarding-shell .setup-garden-icon { background: var(--auth-blue-soft); }
+.onboarding-shell .setup-garden-title strong { color: #e6edf7; }
+.onboarding-shell .setup-garden-title span { color: #8796ab; }
+.onboarding-shell .remove-garden-btn { border-color: var(--auth-line); color: #aab6c8; }
+.onboarding-shell .setup-garden-zones { border-top-color: var(--auth-line); }
+.onboarding-shell .text-action { color: var(--auth-blue-text); }
+.onboarding-shell .text-action:hover { color: #fff; }
+.onboarding-footer { border-top-color: var(--auth-line); }
+.onboarding-footer > span { color: #8796ab; }
+/* Kept green on purpose: .garden-result.ok ("location found") is a success status. */
