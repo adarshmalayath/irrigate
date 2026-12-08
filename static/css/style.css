@@ -827,3 +827,56 @@ body.auth-locked .main { display: none; }
 .profile-zone-chip { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: .74rem; color: var(--text-muted); }
 .profile-zone-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .profile-garden-card { flex-wrap: wrap; }
+
+/* ══════════════════════════════════════════
+   Study mode (STUDY_MODE on the server)
+═══════════════════════════════════════════ */
+body.study-mode .full-only { display: none !important; }
+body:not(.study-mode) .study-only { display: none !important; }
+
+/* Bluetooth sensor indicator (top bar) */
+.sensor-link-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 20px; border: 1px solid var(--border); background: var(--surface2);
+  color: var(--text-muted); font: inherit; font-size: .75rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.sensor-link-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
+.sensor-link-pill.connected { color: var(--success); background: var(--success-light); border-color: var(--success); }
+.sensor-link-pill.connected .sensor-link-dot { background: var(--success); }
+.sensor-link-pill.reconnecting { color: var(--warning); background: var(--warning-light); border-color: var(--warning); }
+.sensor-link-pill.reconnecting .sensor-link-dot { background: var(--warning); animation: pulse-conn 1s infinite; }
+@media (max-width: 520px) {
+  .sensor-link-pill { font-size: .68rem; padding: 3px 8px; }
+  /* Make room for the sensor indicator on a phone. */
+  body.study-mode .topbar-title, body.study-mode #theme-btn { display: none; }
+  body.study-mode .topbar-actions { margin-left: auto; gap: 6px; }
+}
+
+/* Zone card: clear mode / switch controls and a reason line */
+.zone-card { cursor: default; }
+.zone-card:hover { transform: none; }
+.zone-controls { display: grid; gap: 10px; margin: 4px 0 12px; }
+.zone-control-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.zone-control-label { font-size: .8rem; font-weight: 600; color: var(--text-muted); }
+.segmented { display: inline-flex; border: 1.5px solid var(--border); border-radius: 10px; overflow: hidden; }
+.segmented button {
+  font: inherit; font-size: .9rem; font-weight: 700; padding: 8px 14px; min-width: 64px; min-height: 40px;
+  border: 0; background: var(--surface2); color: var(--text-muted); cursor: pointer;
+}
+.segmented button + button { border-left: 1.5px solid var(--border); }
+.segmented button.active { background: var(--accent); color: #fff; }
+.segmented button.active.auto { background: var(--info); }
+.segmented button.active.off { background: var(--text-muted); color: var(--surface); }
+.segmented button:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.zone-irrigating { display: flex; justify-content: space-between; align-items: center; font-size: .95rem; font-weight: 700; padding: 8px 10px; border-radius: 8px; background: var(--surface2); }
+.zone-irrigating.yes { background: var(--accent-light); color: var(--accent); }
+.zone-reason { margin-top: 8px; font-size: .85rem; font-weight: 600; line-height: 1.4; color: var(--text); }
+.zone-reason::before { content: "Why: "; color: var(--text-muted); font-weight: 600; }
+.zone-soil-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: .8rem; color: var(--text-muted); }
+.zone-soil-row select { max-width: 150px; padding: 6px 8px; }
+body.study-mode .zones-grid { grid-template-columns: minmax(0, 520px); }
+
+/* Low-tank choice on the tank card and in alerts */
+.tank-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.tank-choice-label { width: 100%; font-size: .75rem; font-weight: 700; color: var(--warning); }
+.notif-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }

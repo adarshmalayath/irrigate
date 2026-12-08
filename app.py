@@ -5,7 +5,6 @@ Run: python app.py
 
 import os
 import re
-import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -18,12 +17,33 @@ from flask_cors import CORS
 import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from account_store import AccountStore, DEFAULT_ZONES
+from account_store import AccountStore, DEFAULT_ZONES, DuplicateEmailError
 from sensors import SensorHub
 from weather import WeatherService
 from irrigation_controller import IrrigationController
 
 load_dotenv()
+
+
+def _env_flag(name, default=True):
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
+# ─── Study mode ─────────────────────────────────────
+# STUDY_MODE (default on) runs the app for the usability study: one outdoor
+# zone, a fixed test location in Leicester, no device GPS and no geofence.
+# Set STUDY_MODE=0 to bring back the full app.
+STUDY_MODE = _env_flag("STUDY_MODE", True)
+STUDY_ZONE_NAME = "Back garden"
+STUDY_PLANT_TYPE = "Vegetables"
+STUDY_SOIL_TYPE = "Loamy"
+STUDY_LAT = float(os.getenv("STUDY_LAT", "52.620665"))
+STUDY_LON = float(os.getenv("STUDY_LON", "-1.125526"))
+STUDY_POSTCODE = os.getenv("STUDY_POSTCODE", "LE1 7RH")
+STUDY_LABEL = os.getenv("STUDY_LABEL", "Test garden, Leicester LE1 7RH")
 
 # ─── App setup ──────────────────────────────────────
 app = Flask(__name__)
@@ -68,18 +88,37 @@ def _env_coordinate(name):
     return float(value) if value else None
 
 
-_home_lat      = _env_coordinate("HOME_LAT")
-_home_lon      = _env_coordinate("HOME_LON")
-_home_postcode = os.getenv("HOME_POSTCODE", "")
-_home_label    = os.getenv("HOME_LABEL", "My Garden")
+if STUDY_MODE:
+    _home_lat, _home_lon = STUDY_LAT, STUDY_LON
+    _home_postcode, _home_label = STUDY_POSTCODE, STUDY_LABEL
+else:
+    _home_lat      = _env_coordinate("HOME_LAT")
+    _home_lon      = _env_coordinate("HOME_LON")
+    _home_postcode = os.getenv("HOME_POSTCODE", "")
+    _home_label    = os.getenv("HOME_LABEL", "My Garden")
 _lock = threading.Lock()
 _tick_start_lock = threading.Lock()
+_cycle_lock = threading.Lock()
 _tick_started = False
 _last_rain_observation = None
 
 sensor_hub = SensorHub()
-controller = IrrigationController(zones=ZONES)
+controller = IrrigationController(zones=ZONES, geofence_enabled=not STUDY_MODE, shared_switch=STUDY_MODE)
+# Postgres when DATABASE_URL is set; otherwise the local SQLite file.
 account_store = AccountStore(os.getenv("DATABASE_PATH", os.path.join(app.instance_path, "irrigate.sqlite3")))
+print(f"   🗄️  Account database: {account_store.backend}")
+if STUDY_MODE:
+    # The user decides what happens when the tank runs low (low-tank alert),
+    # so the automatic mains top-up stays off. The study starts in Auto.
+    sensor_hub.tank.auto_refill_enabled = False
+    controller.set_mode("auto")
+    if os.getenv("STUDY_PASSWORD"):
+        account_store.ensure_study_account(
+            os.getenv("STUDY_EMAIL", "sam@study.irrigate"),
+            generate_password_hash(os.getenv("STUDY_PASSWORD")),
+            STUDY_ZONE_NAME, STUDY_PLANT_TYPE, STUDY_SOIL_TYPE,
+            STUDY_LABEL, STUDY_LAT, STUDY_LON, STUDY_POSTCODE,
+        )
 
 PLANT_TYPES = ("Vegetables", "Herbs", "Flowers", "Lawn", "Fruit trees", "Mixed garden", "Other")
 SOIL_TYPES = ("Loamy", "Clay", "Sandy", "Silty", "Peaty", "Chalky", "Other")
@@ -102,11 +141,38 @@ def login_required(fn):
     return wrapped
 
 
+def _study_zones(zones):
+    """In study mode only the study zone is shown and controlled."""
+    if not STUDY_MODE:
+        return zones
+    zones = list(zones or [])
+    match = next((z for z in zones if z["name"].casefold() == STUDY_ZONE_NAME.casefold()), None)
+    if match is None and zones:
+        match = zones[0]
+    if match is None:
+        match = {"name": STUDY_ZONE_NAME, "sheltered": False,
+                 "plant_type": STUDY_PLANT_TYPE, "soil_type": STUDY_SOIL_TYPE}
+    return [{**match, "sheltered": False}]
+
+
+def _study_garden(garden):
+    if not STUDY_MODE or garden is None:
+        return garden
+    return {
+        **garden,
+        "zones": _study_zones(garden.get("zones")),
+        "location_label": STUDY_LABEL,
+        "latitude": STUDY_LAT,
+        "longitude": STUDY_LON,
+        "postcode": STUDY_POSTCODE,
+    }
+
+
 def _user_profile(user_id):
     user = account_store.get_user(user_id)
     if user is None:
         return None
-    gardens = account_store.list_gardens(user_id)
+    gardens = [_study_garden(g) for g in account_store.list_gardens(user_id)]
     active_id = session.get("active_garden_id")
     active = next((g for g in gardens if g["id"] == active_id), None)
     if active is None:
@@ -120,12 +186,14 @@ def _user_profile(user_id):
         "gardens": gardens,
         "active_garden_id": active["id"] if active else None,
         "tank_settings": tank_settings,
+        "study_mode": STUDY_MODE,
     }
 
 
 def _activate_garden(garden):
     """Apply the selected account garden to the single connected irrigation controller."""
     global _home_lat, _home_lon, _home_label, _home_postcode
+    garden = _study_garden(garden)
     with _lock:
         _home_lat = float(garden["latitude"])
         _home_lon = float(garden["longitude"])
@@ -138,6 +206,7 @@ def _activate_garden(garden):
         names,
         [zone["name"] for zone in zones if zone.get("sheltered")],
         {zone["name"]: (zone.get("plant_type"), zone.get("soil_type")) for zone in zones},
+        default_switch=True,  # zones start ON, so Auto waters them unless switched OFF
     )
     controller.set_home(_home_lat, _home_lon)
 
@@ -185,6 +254,7 @@ def _activate_session_garden(user_id):
 def _controller_status():
     status = controller.get_status()
     status["home_label"] = _garden_label(_home_lat, _home_lon)
+    status["study_mode"] = STUDY_MODE
     return status
 
 
@@ -234,68 +304,86 @@ if _home_lat is not None and _home_lon is not None:
     print(f"   📍 Garden: {_home_label} ({_home_postcode}) — {_home_lat}, {_home_lon}")
 else:
     print("   📍 Garden location not set; choose a postcode or set current GPS as home.")
+if STUDY_MODE:
+    print("   🧪 STUDY_MODE on: one zone, fixed Leicester location, no GPS (set STUDY_MODE=0 for the full app)")
 
 
 # ────────────────────────────────────────────────────
 #  Background tick
 # ────────────────────────────────────────────────────
 
+def _run_cycle():
+    """Update sensors, decide, and push the full state to every client.
+    Runs every 3 seconds, and straight after any control change so the
+    dashboard shows the result at once."""
+    with _cycle_lock:
+        with _lock:
+            lat, lon = _home_lat, _home_lon
+
+        # 1. Fetch weather (cached 10 min)
+        weather = _get_garden_weather(lat, lon)
+        temp = weather.get("temperature", 20)
+        if temp is None:
+            temp = 20  # Keep the soil estimate ticking while weather is unavailable.
+
+        # 2. Update sensors (water used while the previous decision was running)
+        sensor_hub.tank.source = controller.water_source
+        sensor_hub.update_all(temperature=temp, active_zones=controller.active_zones)
+        _collect_rainwater_from_weather(weather)
+        # When the weather feed confirms dry conditions, top up from the
+        # mains at 20%; while raining, let the roof catchment fill the tank.
+        # (Off in study mode: the low-tank alert asks the user instead.)
+        rain_status = (
+            bool(weather.get("is_raining_now", weather.get("is_rainy")))
+            if weather.get("available") and weather.get("rainfall_available")
+            else None
+        )
+        sensor_hub.tank.auto_refill_if_low(rain_status)
+        snap = sensor_hub.get_snapshot()
+
+        # 3. Evaluate irrigation, then show its result straight away
+        decision = controller.evaluate(weather, snap)
+        sensor_hub.tank.source = controller.water_source
+        sensor_hub.mark_irrigating(controller.active_zones)
+        snap = sensor_hub.get_snapshot()
+
+        # 4. Compose and broadcast full state
+        payload = {
+            "weather": weather,
+            "sensors": snap,
+            "controller": _controller_status(),
+            "decision": {
+                "should_irrigate": decision.should_irrigate,
+                "zones": decision.zones_to_irrigate,
+                "reason": decision.reason,
+                "mode": decision.mode,
+                "priority": decision.priority,
+                "skip_reason": decision.skip_reason,
+            },
+            "notifications": decision.notifications,
+            "server_time": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
+        }
+
+        socketio.emit("state_update", payload)
+
+        # Push individual notifications as separate events (for toast / Web Push)
+        for notif in decision.notifications:
+            socketio.emit("notification", notif)
+        return payload
+
+
+def _run_cycle_safely():
+    try:
+        return _run_cycle()
+    except Exception as exc:
+        print(f"[cycle error] {exc}")
+        return None
+
+
 def _background_tick():
     """Runs every 3 seconds to update sensors, evaluate irrigation, push state."""
     while True:
-        try:
-            with _lock:
-                lat, lon = _home_lat, _home_lon
-
-            # 1. Fetch weather (cached 10 min)
-            weather = _get_garden_weather(lat, lon)
-            temp = weather.get("temperature", 20)
-            if temp is None:
-                temp = 20  # Keep simulated sensors ticking while real weather is unavailable.
-
-            # 2. Update sensors
-            active = controller.active_zones
-            sensor_hub.update_all(temperature=temp, active_zones=active)
-            _collect_rainwater_from_weather(weather)
-            # When the weather feed confirms dry conditions, simulate a mains
-            # top-up at 20%; while raining, let the roof catchment fill the tank.
-            rain_status = (
-                bool(weather.get("is_raining_now", weather.get("is_rainy")))
-                if weather.get("available") and weather.get("rainfall_available")
-                else None
-            )
-            sensor_hub.tank.auto_refill_if_low(rain_status)
-            snap = sensor_hub.get_snapshot()
-
-            # 3. Evaluate irrigation
-            decision = controller.evaluate(weather, snap)
-
-            # 4. Compose and broadcast full state
-            payload = {
-                "weather": weather,
-                "sensors": snap,
-                "controller": _controller_status(),
-                "decision": {
-                    "should_irrigate": decision.should_irrigate,
-                    "zones": decision.zones_to_irrigate,
-                    "reason": decision.reason,
-                    "mode": decision.mode,
-                    "priority": decision.priority,
-                    "skip_reason": decision.skip_reason,
-                },
-                "notifications": decision.notifications,
-                "server_time": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
-            }
-
-            socketio.emit("state_update", payload)
-
-            # Push individual notifications as separate events (for toast / Web Push)
-            for notif in decision.notifications:
-                socketio.emit("notification", notif)
-
-        except Exception as exc:
-            print(f"[tick error] {exc}")
-
+        _run_cycle_safely()
         time.sleep(3)
 
 
@@ -317,6 +405,12 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/api/config")
+def api_config():
+    """Public settings the page needs before login (e.g. never ask for GPS)."""
+    return jsonify({"ok": True, "study_mode": STUDY_MODE})
+
+
 @app.route("/api/auth/signup", methods=["POST"])
 def api_signup():
     data = request.get_json(silent=True) or {}
@@ -331,7 +425,7 @@ def api_signup():
         return jsonify({"ok": False, "error": "Use a password between 8 and 128 characters."}), 400
     try:
         user_id = account_store.create_user(email, name, generate_password_hash(password))
-    except sqlite3.IntegrityError:
+    except DuplicateEmailError:
         return jsonify({"ok": False, "error": "An account with that email already exists. Log in instead."}), 409
     session.clear()
     session.permanent = True
@@ -438,7 +532,7 @@ def api_set_active_garden():
         return jsonify({"ok": False, "error": "That garden was not found on this account."}), 404
     session["active_garden_id"] = garden_id
     _activate_garden(garden)
-    return jsonify({"ok": True, "garden": garden, "user": _user_profile(user_id)})
+    return jsonify({"ok": True, "garden": _study_garden(garden), "user": _user_profile(user_id)})
 
 
 @app.route("/api/status")
@@ -467,6 +561,7 @@ def api_set_mode():
         controller.unlock_mode(force=bool(data.get("force", False)))
     else:
         controller.set_mode(mode)
+    _run_cycle_safely()
     return jsonify({"ok": True, "mode": controller.mode,
                     "mode_locked": controller._mode_locked})
 
@@ -477,6 +572,7 @@ def api_zone(zone_name):
     data = request.json or {}
     state = bool(data.get("on", False))
     result = controller.toggle_zone(zone_name, state)
+    _run_cycle_safely()
     return jsonify(result)
 
 
@@ -486,6 +582,7 @@ def api_all_zones():
     data = request.json or {}
     state = bool(data.get("on", False))
     controller.toggle_all_zones(state)
+    _run_cycle_safely()
     return jsonify({"ok": True})
 
 
@@ -500,17 +597,122 @@ def api_save_garden_zones(garden_id):
     zones, error = _clean_zones(data.get("zones"), garden["name"])
     if error:
         return jsonify({"ok": False, "error": error}), 400
+    if STUDY_MODE:
+        # Study mode shows one zone: change only the plant/soil type of the
+        # zones sent, and keep every other zone of the garden as it is.
+        sent = {z["name"].casefold(): z for z in zones}
+        zones = [
+            {**z, "plant_type": sent[z["name"].casefold()]["plant_type"],
+             "soil_type": sent[z["name"].casefold()]["soil_type"]}
+            if z["name"].casefold() in sent else z
+            for z in garden["zones"]
+        ]
+        if not zones:
+            return jsonify({"ok": False, "error": "This garden has no zone to update."}), 400
     garden = account_store.save_garden_zones(user_id, garden_id, zones)
     if session.get("active_garden_id") == garden_id:
         _activate_garden(garden)
-    return jsonify({"ok": True, "garden": garden, "user": _user_profile(user_id)})
+        _run_cycle_safely()
+    return jsonify({"ok": True, "garden": _study_garden(garden), "user": _user_profile(user_id)})
 
 
 @app.route("/api/tank/refill", methods=["POST"])
 @login_required
 def api_refill():
-    sensor_hub.tank.refill_from_mains(100)
+    if STUDY_MODE or sensor_hub.external:
+        # The tank level comes from the sensor, so "top up" means switching
+        # watering to the mains supply.
+        controller.choose_tank_option("mains")
+        sensor_hub.tank.source = controller.water_source
+    else:
+        sensor_hub.tank.refill_from_mains(100)
+    _run_cycle_safely()
     return jsonify({"ok": True, "tank": sensor_hub.tank.to_dict()})
+
+
+@app.route("/api/tank/choice", methods=["POST"])
+@login_required
+def api_tank_choice():
+    """Answer the low-tank alert: {"choice": "mains"} or {"choice": "wait"}."""
+    data = request.get_json(silent=True) or {}
+    result = controller.choose_tank_option(str(data.get("choice", "")))
+    if not result.get("ok"):
+        return jsonify(result), 400
+    sensor_hub.tank.source = controller.water_source
+    _run_cycle_safely()
+    return jsonify({**result, "tank": sensor_hub.tank.to_dict()})
+
+
+def _reading(value):
+    if value is None or value == "":
+        return None
+    number = float(value)
+    if not (0 <= number <= 100):
+        raise ValueError
+    return number
+
+
+@app.route("/api/sensors/reading", methods=["POST"])
+@login_required
+def api_sensor_reading():
+    """Readings from the Bluetooth sensor: {"moisture": 0-100, "tank": 0-100}.
+    While the sensor is connected the values change only when it sends new ones."""
+    data = request.get_json(silent=True) or {}
+    try:
+        moisture = _reading(data.get("moisture"))
+        tank = _reading(data.get("tank"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Readings must be numbers from 0 to 100."}), 400
+    if moisture is None and tank is None:
+        return jsonify({"ok": False, "error": "Send a moisture or tank reading."}), 400
+    sensor_hub.set_external(True)
+    zone = data.get("zone") if isinstance(data.get("zone"), str) else None
+    sensor_hub.set_readings(moisture=moisture, tank=tank, zone=zone)
+    payload = _run_cycle_safely()
+    return jsonify({"ok": True, "sensors": sensor_hub.get_snapshot(),
+                    "controller": payload["controller"] if payload else _controller_status()})
+
+
+@app.route("/api/sensors/link", methods=["POST"])
+@login_required
+def api_sensor_link():
+    """Bluetooth link state from the page: connected, reconnecting or disconnected.
+    Readings stay fixed while reconnecting; the built-in estimate resumes only
+    after the facilitator disconnects the sensor."""
+    data = request.get_json(silent=True) or {}
+    link = str(data.get("state", ""))
+    if link not in {"connected", "reconnecting", "disconnected"}:
+        return jsonify({"ok": False, "error": "Unknown link state."}), 400
+    sensor_hub.set_external(link != "disconnected")
+    _run_cycle_safely()
+    return jsonify({"ok": True, "external_sensor": sensor_hub.external})
+
+
+@app.route("/api/study/reset", methods=["POST"])
+@login_required
+def api_study_reset():
+    """Reset for the next participant: soil back to Loamy, Auto, zone ON,
+    mains cost counter at zero, alerts cleared."""
+    if not STUDY_MODE:
+        return jsonify({"ok": False, "error": "Reset is only available in study mode."}), 400
+    user_id = _logged_in_user_id()
+    profile = _user_profile(user_id)
+    garden_id = profile.get("active_garden_id") if profile else None
+    garden = account_store.get_garden(user_id, garden_id) if garden_id is not None else None
+    if garden is not None:
+        study_name = _study_zones(garden["zones"])[0]["name"].casefold()
+        zones = [
+            {**z, "plant_type": STUDY_PLANT_TYPE, "soil_type": STUDY_SOIL_TYPE}
+            if z["name"].casefold() == study_name else z
+            for z in garden["zones"]
+        ]
+        garden = account_store.save_garden_zones(user_id, garden_id, zones)
+        _activate_garden(garden)
+    controller.reset_for_study(zone_switch=True, mode="auto")
+    sensor_hub.tank.reset_counters()
+    _run_cycle_safely()
+    return jsonify({"ok": True, "user": _user_profile(user_id), "controller": _controller_status(),
+                    "sensors": sensor_hub.get_snapshot()})
 
 
 @app.route("/api/tank/settings", methods=["POST"])
@@ -555,6 +757,8 @@ def api_tank_settings():
 @login_required
 def api_set_home():
     global _home_lat, _home_lon, _home_label
+    if STUDY_MODE:
+        return jsonify({"ok": False, "error": "The garden location is fixed in study mode."}), 400
     data = request.json or {}
     lat = float(data.get("lat", _home_lat or 0))
     lon = float(data.get("lon", _home_lon or 0))
@@ -605,6 +809,7 @@ def on_connect():
     with _lock:
         lat, lon = _home_lat, _home_lon
     weather = _get_garden_weather(lat, lon)
+    sensor_hub.mark_irrigating(controller.active_zones)
     snap = sensor_hub.get_snapshot()
     emit("state_update", {
         "weather": weather,
@@ -624,7 +829,7 @@ def on_disconnect():
 
 @socketio.on("location_update")
 def on_location(data):
-    if _logged_in_user_id() is None:
+    if _logged_in_user_id() is None or STUDY_MODE:
         return
     lat = float(data["lat"])
     lon = float(data["lon"])
@@ -640,6 +845,7 @@ def on_zone_toggle(data):
     zone = data.get("zone", "")
     state = bool(data.get("on", False))
     controller.toggle_zone(zone, state)
+    _run_cycle_safely()
 
 
 @socketio.on("all_zones_toggle")
@@ -648,11 +854,12 @@ def on_all_zones_toggle(data):
         return
     state = bool(data.get("on", False))
     controller.toggle_all_zones(state)
+    _run_cycle_safely()
 
 
 @socketio.on("set_home")
 def on_set_home(data):
-    if _logged_in_user_id() is None:
+    if _logged_in_user_id() is None or STUDY_MODE:
         return
     global _home_lat, _home_lon, _home_label
     lat = float(data.get("lat", _home_lat or 0))
@@ -673,6 +880,7 @@ def on_set_mode(data):
         controller.unlock_mode(force=bool(data.get("force", False)))
     else:
         controller.set_mode(mode)
+    _run_cycle_safely()
 
 
 # ────────────────────────────────────────────────────

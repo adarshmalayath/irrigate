@@ -9,6 +9,8 @@ import math
 import os
 from datetime import datetime, timezone
 
+from irrigation_controller import SOIL_DRY_THRESHOLD
+
 
 class SoilMoistureSensor:
     """
@@ -25,6 +27,14 @@ class SoilMoistureSensor:
         self._is_irrigating = False
         self._drain_rate = random.uniform(0.05, 0.15)   # % per second when dry/hot
         self._absorb_rate = random.uniform(0.8, 1.5)    # % per second when irrigating
+        # True while a physical (Bluetooth) sensor supplies the reading: the
+        # value then changes only when the sensor sends a new one.
+        self.external = False
+
+    def set_reading(self, moisture: float):
+        """Store a reading from a physical sensor (0-100 %)."""
+        self._moisture = max(0.0, min(100.0, float(moisture)))
+        self._last_update = time.time()
 
     def update(self, temperature: float = 25.0, is_irrigating: bool = False):
         """Simulate moisture change over time based on conditions."""
@@ -32,6 +42,8 @@ class SoilMoistureSensor:
         elapsed = now - self._last_update
         self._last_update = now
         self._is_irrigating = is_irrigating
+        if self.external:
+            return  # physical sensor: no simulated drift or noise
 
         # Evaporation increases with temperature
         evap_factor = 1.0 + max(0, (temperature - 20) / 20)
@@ -54,7 +66,7 @@ class SoilMoistureSensor:
     def status(self) -> str:
         if self._moisture < 25:
             return "Critical — Dry"
-        elif self._moisture < 40:
+        elif self._moisture <= 40:
             return "Low"
         elif self._moisture < 70:
             return "Optimal"
@@ -65,7 +77,10 @@ class SoilMoistureSensor:
 
     @property
     def needs_water(self) -> bool:
-        return self._moisture < 40
+        return self._moisture < SOIL_DRY_THRESHOLD
+
+    def set_irrigating(self, is_irrigating: bool):
+        self._is_irrigating = bool(is_irrigating)
 
     def to_dict(self) -> dict:
         return {
@@ -74,6 +89,7 @@ class SoilMoistureSensor:
             "status": self.status,
             "needs_water": self.needs_water,
             "is_irrigating": self._is_irrigating,
+            "source": "sensor" if self.external else "estimate",
         }
 
 
@@ -108,12 +124,20 @@ class WaterTankSensor:
             configured_supplier if configured_rate is not None and configured_supplier
             else default_supplier
         )[:80]
-        self._last_fill_source = "Initial simulated level"
+        self._last_fill_source = "Initial level"
         self._last_fill_litres = 0.0
         self._last_fill_cost_gbp = None
         self._rainwater_collected_litres = 0.0
         self._mains_cost_gbp_total = 0.0
+        self._mains_litres_used = 0.0
         self._rain_status = None
+        # "tank" (rainwater) or "mains": where watering currently draws from.
+        self.source = "tank"
+        # True while a physical (Bluetooth) sensor supplies the level.
+        self.external = False
+        # False disables the automatic mains top-up at 20% (study mode: the
+        # user decides with the low-tank alert instead).
+        self.auto_refill_enabled = True
 
     @staticmethod
     def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
@@ -165,21 +189,43 @@ class WaterTankSensor:
             "water_tariff_gbp_per_m3": self._water_tariff_gbp_per_m3,
         }
 
+    def set_level(self, level: float):
+        """Store a level reading from a physical sensor (0-100 %)."""
+        self._level = max(0.0, min(100.0, float(level)))
+        self._last_update = time.time()
+
+    def reset_counters(self):
+        """Zero the mains cost and usage counters (next study participant)."""
+        self._mains_cost_gbp_total = 0.0
+        self._mains_litres_used = 0.0
+        self._last_fill_cost_gbp = None
+        self._last_fill_litres = 0.0
+        self._rainwater_collected_litres = 0.0
+        self.source = "tank"
+
     def update(self, active_zones: int = 0):
-        """Simulate water consumption when irrigation is active."""
+        """Track water use while irrigation is active."""
         now = time.time()
         elapsed = now - self._last_update
         self._last_update = now
         self._active_zones = active_zones
 
         if active_zones > 0:
-            # Convert: rate(L/min) * zones * elapsed(s) / 60 / capacity(L) * 100 → %
-            consumed_pct = (self._consumption_rate * active_zones * elapsed / 60) / self.CAPACITY_LITRES * 100
-            self._level = max(0.0, self._level - consumed_pct)
+            used_litres = self._consumption_rate * active_zones * elapsed / 60
+            if self.source == "mains":
+                # Watering from the mains: the tank is not drawn down, the
+                # mains usage and its estimated cost go up instead.
+                self._mains_litres_used += used_litres
+                if self._water_tariff_gbp_per_m3 is not None:
+                    self._mains_cost_gbp_total += used_litres / 1000 * self._water_tariff_gbp_per_m3
+            elif not self.external:
+                consumed_pct = used_litres / self.CAPACITY_LITRES * 100
+                self._level = max(0.0, self._level - consumed_pct)
 
-        # Tiny random noise
-        noise = random.uniform(-0.05, 0.05)
-        self._level = max(0.0, min(100.0, self._level + noise))
+        if not self.external:
+            # Tiny random noise
+            noise = random.uniform(-0.05, 0.05)
+            self._level = max(0.0, min(100.0, self._level + noise))
 
     def collect_rainwater(self, rainfall_mm: float) -> float:
         """Add estimated roof runoff; 1 mm falling on 1 m² is approximately 1 litre."""
@@ -187,7 +233,7 @@ class WaterTankSensor:
             rainfall_mm = float(rainfall_mm)
         except (TypeError, ValueError):
             return 0.0
-        if not math.isfinite(rainfall_mm) or rainfall_mm <= 0:
+        if not math.isfinite(rainfall_mm) or rainfall_mm <= 0 or self.external:
             return 0.0
         headroom_litres = max(0.0, self.CAPACITY_LITRES - self.litres)
         captured_litres = min(
@@ -225,6 +271,8 @@ class WaterTankSensor:
     def auto_refill_if_low(self, is_raining=None) -> bool:
         """Top up with mains only when the tank is low and current weather confirms no rain."""
         self._rain_status = is_raining
+        if not self.auto_refill_enabled or self.external:
+            return False
         if self._level <= self.AUTO_REFILL_THRESHOLD_PCT and is_raining is False:
             self._fill_from_mains(100.0)
             return True
@@ -265,13 +313,17 @@ class WaterTankSensor:
             "last_fill_litres": self._last_fill_litres,
             "last_fill_cost_gbp": self._last_fill_cost_gbp,
             "mains_cost_gbp_total": round(self._mains_cost_gbp_total, 2),
+            "mains_litres_used": round(self._mains_litres_used, 1),
+            "water_source": self.source,
+            "source": "sensor" if self.external else "estimate",
             "rainwater_collected_litres": round(self._rainwater_collected_litres, 1),
             "catchment_area_m2": self._catchment_area_m2,
             "collection_efficiency": self._collection_efficiency,
             "water_supplier": self._water_supplier,
             "water_tariff_gbp_per_m3": self._water_tariff_gbp_per_m3,
             "is_raining": self._rain_status,
-            "awaiting_rain": self._level <= self.AUTO_REFILL_THRESHOLD_PCT and self._rain_status is True,
+            "awaiting_rain": (self.auto_refill_enabled and not self.external
+                              and self._level <= self.AUTO_REFILL_THRESHOLD_PCT and self._rain_status is True),
         }
 
 
@@ -286,6 +338,33 @@ class SensorHub:
             for zone in self.ZONES
         }
         self.tank = WaterTankSensor()
+        self._external = False
+
+    @property
+    def external(self) -> bool:
+        return self._external
+
+    def set_external(self, on: bool):
+        """Switch between a physical sensor (True) and the built-in estimate."""
+        self._external = bool(on)
+        for sensor in self.moisture_sensors.values():
+            sensor.external = self._external
+        self.tank.external = self._external
+
+    def set_readings(self, moisture=None, tank=None, zone=None):
+        """Apply readings from a physical sensor. Moisture goes to `zone`, or
+        to every zone when no zone is given (the study garden has one)."""
+        if moisture is not None:
+            targets = [zone] if zone in self.moisture_sensors else list(self.moisture_sensors)
+            for name in targets:
+                self.moisture_sensors[name].set_reading(moisture)
+        if tank is not None:
+            self.tank.set_level(tank)
+
+    def mark_irrigating(self, active_zones):
+        active = set(active_zones or [])
+        for zone, sensor in self.moisture_sensors.items():
+            sensor.set_irrigating(zone in active)
 
     def set_zones(self, zone_names):
         """Match the simulated soil sensors to the active garden's zones.
@@ -295,6 +374,8 @@ class SensorHub:
             or SoilMoistureSensor(zone_id=zone, initial_moisture=random.uniform(25, 75))
             for zone in zone_names
         }
+        for sensor in self.moisture_sensors.values():
+            sensor.external = self._external
 
     def update_all(self, temperature: float = 25.0, active_zones: list = None):
         active_zones = active_zones or []
@@ -307,5 +388,6 @@ class SensorHub:
         return {
             "zones": {zone: s.to_dict() for zone, s in self.moisture_sensors.items()},
             "tank": self.tank.to_dict(),
+            "external_sensor": self._external,
             "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
         }

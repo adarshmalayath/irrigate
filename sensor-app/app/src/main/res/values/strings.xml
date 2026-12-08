@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Irrigate Sensor</string>
+    <string name="title">Garden sensor</string>
+    <string name="moisture_label">Garden moisture</string>
+    <string name="tank_label">Tank level</string>
+</resources>

@@ -26,6 +26,29 @@ PORT=5001 python3 app.py
 Open **http://localhost:5001** in your browser.
 Set the garden postcode or choose **Set Current as Home** in Settings. The browser's current GPS position is used for geofencing, while weather always follows the saved garden location.
 
+## Study mode (usability study 2)
+
+`STUDY_MODE` is on unless set to `0`. In study mode the app shows one outdoor
+zone, **Back garden** (Vegetables, Loamy, not sheltered, Auto, ON), pins the
+garden to a test location in Leicester (LE1 7RH), turns off the GPS geofence
+and never asks the phone for its location. Auto starts watering below 35%
+soil moisture and stops at 65%, and every decision shows a one-line reason.
+
+- **Study account:** `python scripts/seed_study_account.py` creates the account
+  "Sam" (set `STUDY_PASSWORD`; otherwise a password is generated and printed).
+  With `STUDY_MODE` on and `STUDY_PASSWORD` set, the app also does this on start-up.
+- **Bluetooth sensor:** the facilitator opens *Study session → Connect sensor*
+  in Chrome on Android. The sensor is the Android app in `sensor-app/`.
+- **Session log:** enter a participant code (P01, P02…) under *Study session*.
+  The log stays on the phone (localStorage) until it is downloaded as CSV and
+  cleared. It holds no name, email or location. Nothing is logged on the server.
+- **Reset for next participant:** one tap puts the zone back to Loamy, Auto, ON,
+  zeroes the mains cost, clears alerts and starts a new log.
+- **Database:** set `DATABASE_URL` to use Postgres; without it the app uses the
+  SQLite file in `instance/`.
+
+Set `STUDY_MODE=0` for the full app (all zones, GPS geofence, location settings).
+
 ## Public site
 
 The Render service hosts the Flask backend. GitHub Pages hosts a static copy of the dashboard and connects it to that backend:

@@ -20,5 +20,11 @@ services:
         sync: false          # Set in Render dashboard → Environment
       - key: HOME_LABEL
         sync: false          # Set in Render dashboard → Environment
+      - key: DATABASE_URL
+        sync: false          # Postgres connection string (e.g. Render Postgres "Internal Database URL"); unset = SQLite
+      - key: STUDY_MODE
+        value: "1"           # 1 = usability-study build; set 0 for the full app
+      - key: STUDY_PASSWORD
+        sync: false          # Creates/refreshes the study account "Sam" on start-up when set
       - key: PYTHON_VERSION
         value: "3.11.9"

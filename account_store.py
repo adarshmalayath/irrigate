@@ -1,4 +1,9 @@
-"""Small SQLite account and garden-profile store for the Irrigate web app."""
+"""Account and garden-profile store for the Irrigate web app.
+
+Uses Postgres when DATABASE_URL is set (psycopg 3), otherwise a local SQLite
+file. The same SQL runs on both: queries are written with "?" placeholders and
+the connection wrapper converts them for Postgres.
+"""
 
 import os
 import sqlite3
@@ -15,76 +20,213 @@ DEFAULT_ZONES = (
 )
 
 
+class DuplicateEmailError(ValueError):
+    """An account with this email address already exists."""
+
+
+SQLITE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        plant_type TEXT,
+        soil_type TEXT,
+        onboarding_complete INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS gardens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        location_label TEXT NOT NULL,
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        postcode TEXT NOT NULL DEFAULT '',
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS zone_labels (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        zone_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        PRIMARY KEY (user_id, zone_id)
+    );
+    CREATE TABLE IF NOT EXISTS tank_settings (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        water_supplier TEXT NOT NULL DEFAULT '',
+        catchment_area_m2 REAL NOT NULL DEFAULT 20,
+        collection_efficiency REAL NOT NULL DEFAULT 0.8,
+        water_tariff_gbp_per_m3 REAL
+    );
+    CREATE TABLE IF NOT EXISTS garden_zones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        garden_id INTEGER NOT NULL REFERENCES gardens(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        sheltered INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        plant_type TEXT,
+        soil_type TEXT
+    );
+    CREATE INDEX IF NOT EXISTS gardens_user_id_idx ON gardens(user_id);
+    CREATE INDEX IF NOT EXISTS garden_zones_garden_id_idx ON garden_zones(garden_id);
+"""
+
+# Same tables for Postgres. Emails are unique without regard to case, as
+# with SQLite's COLLATE NOCASE; coordinates use double precision.
+POSTGRES_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS users (
+        id BIGSERIAL PRIMARY KEY,
+        email TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        plant_type TEXT,
+        soil_type TEXT,
+        onboarding_complete INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_idx ON users (lower(email));
+    CREATE TABLE IF NOT EXISTS gardens (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        location_label TEXT NOT NULL,
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        postcode TEXT NOT NULL DEFAULT '',
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS zone_labels (
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        zone_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        PRIMARY KEY (user_id, zone_id)
+    );
+    CREATE TABLE IF NOT EXISTS tank_settings (
+        user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        water_supplier TEXT NOT NULL DEFAULT '',
+        catchment_area_m2 DOUBLE PRECISION NOT NULL DEFAULT 20,
+        collection_efficiency DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+        water_tariff_gbp_per_m3 DOUBLE PRECISION
+    );
+    CREATE TABLE IF NOT EXISTS garden_zones (
+        id BIGSERIAL PRIMARY KEY,
+        garden_id BIGINT NOT NULL REFERENCES gardens(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        sheltered INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        plant_type TEXT,
+        soil_type TEXT
+    );
+    CREATE INDEX IF NOT EXISTS gardens_user_id_idx ON gardens(user_id);
+    CREATE INDEX IF NOT EXISTS garden_zones_garden_id_idx ON garden_zones(garden_id);
+"""
+
+
+class _Connection:
+    """One database connection with the same small API for both backends."""
+
+    def __init__(self, raw, postgres: bool):
+        self.raw = raw
+        self.postgres = postgres
+
+    def _sql(self, sql: str) -> str:
+        # Queries use "?" placeholders; Postgres (psycopg) wants "%s".
+        return sql.replace("%", "%%").replace("?", "%s") if self.postgres else sql
+
+    def execute(self, sql: str, params=()):
+        if self.postgres:
+            cursor = self.raw.cursor()
+            cursor.execute(self._sql(sql), tuple(params))
+            return cursor
+        return self.raw.execute(sql, tuple(params))
+
+    def executemany(self, sql: str, rows):
+        rows = [tuple(r) for r in rows]
+        if not rows:
+            return
+        if self.postgres:
+            with self.raw.cursor() as cursor:
+                cursor.executemany(self._sql(sql), rows)
+        else:
+            self.raw.executemany(sql, rows)
+
+    def executescript(self, script: str):
+        if self.postgres:
+            with self.raw.cursor() as cursor:
+                for statement in (part.strip() for part in script.split(";")):
+                    if statement:
+                        cursor.execute(statement)
+        else:
+            self.raw.executescript(script)
+
+    def insert(self, sql: str, params=()) -> int:
+        """Run an INSERT and return the new row's id."""
+        if self.postgres:
+            row = self.execute(sql + " RETURNING id", params).fetchone()
+            return int(row["id"])
+        return int(self.raw.execute(sql, tuple(params)).lastrowid)
+
+    def table_columns(self, table: str) -> set:
+        if self.postgres:
+            rows = self.execute(
+                "SELECT column_name AS name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?", (table,),
+            ).fetchall()
+        else:
+            rows = self.raw.execute(f"PRAGMA table_info({table})").fetchall()
+        return {r["name"] for r in rows}
+
+
 class AccountStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str, database_url: Optional[str] = None):
+        """`database_url` (or the DATABASE_URL environment variable) selects
+        Postgres; without it the store uses the SQLite file at `path`."""
+        self.database_url = (database_url if database_url is not None
+                             else os.getenv("DATABASE_URL", "")).strip()
+        self.postgres = bool(self.database_url)
         self.path = path
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        if self.postgres:
+            try:
+                import psycopg  # noqa: F401
+            except ImportError as exc:  # pragma: no cover - depends on install
+                raise RuntimeError(
+                    "DATABASE_URL is set but psycopg is not installed. Run: pip install -r requirements.txt"
+                ) from exc
+        else:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.initialize()
+
+    @property
+    def backend(self) -> str:
+        return "postgres" if self.postgres else "sqlite"
 
     @contextmanager
     def connect(self):
-        conn = sqlite3.connect(self.path, timeout=15)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
+        if self.postgres:
+            import psycopg
+            from psycopg.rows import dict_row
+            raw = psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=15)
+        else:
+            raw = sqlite3.connect(self.path, timeout=15)
+            raw.row_factory = sqlite3.Row
+            raw.execute("PRAGMA foreign_keys = ON")
+        conn = _Connection(raw, self.postgres)
         try:
             yield conn
-            conn.commit()
+            raw.commit()
         except Exception:
-            conn.rollback()
+            raw.rollback()
             raise
         finally:
-            conn.close()
+            raw.close()
 
     def initialize(self):
         with self.connect() as conn:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                    display_name TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    plant_type TEXT,
-                    soil_type TEXT,
-                    onboarding_complete INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS gardens (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    name TEXT NOT NULL,
-                    location_label TEXT NOT NULL,
-                    latitude REAL NOT NULL,
-                    longitude REAL NOT NULL,
-                    postcode TEXT NOT NULL DEFAULT '',
-                    is_primary INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS zone_labels (
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    zone_id TEXT NOT NULL,
-                    label TEXT NOT NULL,
-                    PRIMARY KEY (user_id, zone_id)
-                );
-                CREATE TABLE IF NOT EXISTS tank_settings (
-                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    water_supplier TEXT NOT NULL DEFAULT '',
-                    catchment_area_m2 REAL NOT NULL DEFAULT 20,
-                    collection_efficiency REAL NOT NULL DEFAULT 0.8,
-                    water_tariff_gbp_per_m3 REAL
-                );
-                CREATE TABLE IF NOT EXISTS garden_zones (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    garden_id INTEGER NOT NULL REFERENCES gardens(id) ON DELETE CASCADE,
-                    name TEXT NOT NULL,
-                    sheltered INTEGER NOT NULL DEFAULT 0,
-                    sort_order INTEGER NOT NULL DEFAULT 0,
-                    plant_type TEXT,
-                    soil_type TEXT
-                );
-                CREATE INDEX IF NOT EXISTS gardens_user_id_idx ON gardens(user_id);
-                CREATE INDEX IF NOT EXISTS garden_zones_garden_id_idx ON garden_zones(garden_id);
-            """)
-            columns = {r["name"] for r in conn.execute("PRAGMA table_info(garden_zones)")}
+            conn.executescript(POSTGRES_SCHEMA if self.postgres else SQLITE_SCHEMA)
+            # Migration: per-zone plant and soil types were added later.
+            columns = conn.table_columns("garden_zones")
             for column in ("plant_type", "soil_type"):
                 if column not in columns:
                     conn.execute(f"ALTER TABLE garden_zones ADD COLUMN {column} TEXT")
@@ -162,16 +304,25 @@ class AccountStore:
         return gardens
 
     def create_user(self, email: str, display_name: str, password_hash: str) -> int:
-        with self.connect() as conn:
-            cursor = conn.execute(
-                "INSERT INTO users (email, display_name, password_hash) VALUES (?, ?, ?)",
-                (email, display_name, password_hash),
-            )
-            return int(cursor.lastrowid)
+        try:
+            with self.connect() as conn:
+                if conn.execute("SELECT 1 FROM users WHERE lower(email) = lower(?)", (email,)).fetchone():
+                    raise DuplicateEmailError(email)
+                return conn.insert(
+                    "INSERT INTO users (email, display_name, password_hash) VALUES (?, ?, ?)",
+                    (email, display_name, password_hash),
+                )
+        except DuplicateEmailError:
+            raise
+        except Exception as exc:
+            # A concurrent sign-up with the same email hits the unique index.
+            if _is_integrity_error(exc):
+                raise DuplicateEmailError(email) from exc
+            raise
 
     def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            row = conn.execute("SELECT * FROM users WHERE lower(email) = lower(?)", (email,)).fetchone()
         return dict(row) if row else None
 
     def get_user(self, user_id: int) -> Optional[Dict[str, Any]]:
@@ -196,7 +347,7 @@ class AccountStore:
             )
             conn.execute("DELETE FROM gardens WHERE user_id = ?", (user_id,))
             for index, garden in enumerate(gardens):
-                cursor = conn.execute(
+                garden_id = conn.insert(
                     """INSERT INTO gardens
                        (user_id, name, location_label, latitude, longitude, postcode, is_primary)
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -213,7 +364,7 @@ class AccountStore:
                 zones = garden.get("zones") or [
                     {"name": name, "sheltered": sheltered} for name, sheltered in DEFAULT_ZONES
                 ]
-                self._insert_zones(conn, int(cursor.lastrowid), zones)
+                self._insert_zones(conn, garden_id, zones)
             conn.execute("UPDATE users SET onboarding_complete = 1 WHERE id = ?", (user_id,))
             rows = conn.execute(
                 "SELECT id, name, location_label, latitude, longitude, postcode, is_primary "
@@ -293,3 +444,59 @@ class AccountStore:
                     settings["water_tariff_gbp_per_m3"],
                 ),
             )
+
+    def ensure_study_account(
+        self,
+        email: str,
+        password_hash: str,
+        zone_name: str,
+        plant_type: str,
+        soil_type: str,
+        location_label: str,
+        latitude: float,
+        longitude: float,
+        postcode: str = "",
+    ) -> int:
+        """Create (or refresh) the usability-study account "Sam": one garden
+        with one outdoor zone. Returns the user id. Existing gardens are kept;
+        a garden is only added when the account has none."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT id FROM users WHERE lower(email) = lower(?)", (email,)).fetchone()
+            if row is None:
+                user_id = conn.insert(
+                    "INSERT INTO users (email, display_name, password_hash, plant_type, soil_type, "
+                    "onboarding_complete) VALUES (?, 'Sam', ?, ?, ?, 1)",
+                    (email, password_hash, plant_type, soil_type),
+                )
+            else:
+                user_id = int(row["id"])
+                conn.execute(
+                    "UPDATE users SET display_name = 'Sam', password_hash = ?, plant_type = ?, "
+                    "soil_type = ?, onboarding_complete = 1 WHERE id = ?",
+                    (password_hash, plant_type, soil_type, user_id),
+                )
+            has_garden = conn.execute(
+                "SELECT 1 FROM gardens WHERE user_id = ?", (user_id,),
+            ).fetchone()
+            if not has_garden:
+                garden_id = conn.insert(
+                    """INSERT INTO gardens
+                       (user_id, name, location_label, latitude, longitude, postcode, is_primary)
+                       VALUES (?, 'Study garden', ?, ?, ?, ?, 1)""",
+                    (user_id, location_label, latitude, longitude, postcode),
+                )
+                self._insert_zones(conn, garden_id, [{
+                    "name": zone_name, "sheltered": False,
+                    "plant_type": plant_type, "soil_type": soil_type,
+                }])
+        return user_id
+
+
+def _is_integrity_error(exc: Exception) -> bool:
+    if isinstance(exc, sqlite3.IntegrityError):
+        return True
+    try:
+        import psycopg
+    except ImportError:
+        return False
+    return isinstance(exc, psycopg.IntegrityError)

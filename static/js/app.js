@@ -25,6 +25,7 @@ const state = {
   homeLon:    null,
   homeLabel:  "Garden location not set",
   modeLocked: false,
+  studyMode:  false,   // set from /api/config: one zone, no GPS, study log
 };
 
 // ─── DOM helpers ─────────────────────────────────
@@ -48,7 +49,7 @@ function connectDashboardSocket() {
         socket.emit("location_update", { lat: state.gpsLat, lon: state.gpsLon });
       }
       const garden = state.gardens.find(item => item.id === state.activeGardenId);
-      if (garden) socket.emit("set_home", { lat: garden.latitude, lon: garden.longitude, label: garden.location_label });
+      if (garden && !state.studyMode) socket.emit("set_home", { lat: garden.latitude, lon: garden.longitude, label: garden.location_label });
       showToast("🌿 Connected to Irrigate", "success");
     });
     socket.on("disconnect", () => {
@@ -71,6 +72,7 @@ function connectDashboardSocket() {
       if (data.decision)   state.decision   = data.decision;
       if (data.notifications?.length) handleNotifications(data.notifications);
       renderAll();
+      studyLogState();
     });
     socket.on("notification", n => handleNotifications([n]));
   }
@@ -122,10 +124,17 @@ function renderWeatherCards() {
       : tank.is_raining === false
         ? `${tank.awaiting_rain ? "Waiting for rain" : `Last fill: ${tank.last_fill_source || "Not recorded"}`} · ${captured} L rain caught`
         : "Rain status unavailable";
+    const ctl = state.controller || {};
+    if (ctl.water_source === "mains") {
+      $("tank-source").textContent = "Watering from mains (tank low)";
+    } else if (ctl.waiting_for_rain) {
+      $("tank-source").textContent = "Waiting for rain — watering paused";
+    }
     $("tank-cost").textContent = tank.water_tariff_gbp_per_m3 == null
       ? "Mains tariff not set"
-      : `${tank.water_supplier ? `${tank.water_supplier} · ` : ""}£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)}/m³ · estimated mains £${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`;
+      : `${tank.water_supplier ? `${tank.water_supplier} · ` : ""}£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)}/m³ · mains cost £${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`;
     $("card-tank").className    = "card " + (tank.level < 10 ? "danger" : tank.level < 25 ? "warn" : "");
+    $("tank-choice").classList.toggle("hidden", !ctl.tank_low_prompt);
   }
 }
 
@@ -146,32 +155,55 @@ function orderedZoneEntries(zones) {
 }
 
 /* ── Zone grid (dashboard) ── */
+function zoneReason(name) {
+  return state.controller?.zone_reasons?.[name] || "";
+}
+
 function renderZoneCards() {
   const grid       = $("zones-grid");
   const zones      = state.sensors.zones;
   const zoneStates = state.controller.zone_states || {};
-  grid.innerHTML   = "";
+  const switches   = state.controller.zone_switch || {};
+  const mode       = state.controller.mode || "manual";
+  // Keep the soil menu open while the user is choosing (cards redraw every tick).
+  if (grid.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
+  const cards = [];
 
   for (const [name, data] of orderedZoneEntries(zones)) {
     const label = displayZoneLabel(name);
-    const isOn  = zoneStates[name] || false;
+    const isOn  = zoneStates[name] || false;          // watering right now
+    const switchOn = switches[name] ?? isOn;          // the zone's ON/OFF switch
     const m     = data.moisture;
-    const dryAt = state.controller.zone_levels?.[name]?.dry ?? 40;
-    const mCls  = m < 25 ? "critical" : m < dryAt ? "dry" : "";
+    const mCls  = m < 25 ? "critical" : m <= 40 ? "dry" : "";   // 40% and below shows Low
     const arc   = buildArc(m);
+    const levels = state.controller.zone_levels?.[name];
+    const zoneInfo = activeZoneInfo(name);
 
-    const card = document.createElement("div");
-    card.className = ["zone-card", isOn ? "irrigating" : "", mCls].filter(Boolean).join(" ");
-    card.dataset.zone = name;
-    card.innerHTML = `
+    cards.push(`<div class="${["zone-card", isOn ? "irrigating" : "", mCls].filter(Boolean).join(" ")}" data-zone="${escapeHtml(name)}">
       <div class="zone-header">
         <div class="zone-title">
           <div class="zone-name">${escapeHtml(label)}</div>
           ${zoneTypeText(name) ? `<div class="zone-types">${escapeHtml(zoneTypeText(name))}</div>` : ""}
-          ${state.controller.zone_levels?.[name] ? `<div class="zone-types">Auto waters below ${Math.round(state.controller.zone_levels[name].dry)}%, stops at ${Math.round(state.controller.zone_levels[name].stop)}%</div>` : ""}
+          ${levels ? `<div class="zone-types">Auto waters below ${Math.round(levels.dry)}%, stops at ${Math.round(levels.stop)}%</div>` : ""}
         </div>
         <div class="zone-badge ${isOn ? "on" : m < 25 ? "critical" : "off"}">
-          ${isOn ? "ON" : m < 25 ? "DRY" : "OFF"}
+          ${isOn ? "Watering" : m < 25 ? "Dry" : "Idle"}
+        </div>
+      </div>
+      <div class="zone-controls">
+        <div class="zone-control-row">
+          <span class="zone-control-label">Mode</span>
+          <div class="segmented" role="group" aria-label="Mode for ${escapeHtml(label)}">
+            <button type="button" class="${mode === "auto" ? "active auto" : ""}" aria-pressed="${mode === "auto"}" data-action="mode-auto">Auto</button>
+            <button type="button" class="${mode === "manual" ? "active" : ""}" aria-pressed="${mode === "manual"}" data-action="mode-manual">Manual</button>
+          </div>
+        </div>
+        <div class="zone-control-row">
+          <span class="zone-control-label">Zone</span>
+          <div class="segmented" role="group" aria-label="${escapeHtml(label)} on or off">
+            <button type="button" class="${switchOn ? "active" : ""}" aria-pressed="${switchOn}" data-action="zone-on">ON</button>
+            <button type="button" class="${switchOn ? "" : "active off"}" aria-pressed="${!switchOn}" data-action="zone-off">OFF</button>
+          </div>
         </div>
       </div>
       <div class="moisture-arc">
@@ -186,19 +218,75 @@ function renderZoneCards() {
         </div>
       </div>
       <div class="zone-footer">
-        <div class="zone-status-text">${data.status}</div>
+        <div class="zone-status-text">Soil: ${escapeHtml(data.status)}</div>
         <div class="drip-container">
           <div class="drip"></div><div class="drip"></div><div class="drip"></div>
         </div>
-      </div>`;
-    card.addEventListener("click", () => {
-      if (state.controller?.mode === "auto") {
-        showToast("🤖 Switch to Manual mode to control zones manually", "info");
-        return;
-      }
-      toggleZone(name, !isOn);
+      </div>
+      <div class="zone-irrigating ${isOn ? "yes" : ""}"><span>Irrigating</span><span>${isOn ? "Yes 💧" : "No"}</span></div>
+      ${zoneReason(name) ? `<div class="zone-reason">${escapeHtml(zoneReason(name))}</div>` : ""}
+      ${zoneInfo ? `<label class="zone-soil-row"><span>Soil type</span>
+        <select class="loc-input" data-action="soil">${SOIL_TYPES.map(t => `<option ${t === zoneInfo.soil_type ? "selected" : ""}>${t}</option>`).join("")}</select></label>` : ""}
+    </div>`);
+  }
+  // Only redraw when something changed, so a tap is never lost to a redraw.
+  const markup = cards.join("");
+  if (grid.dataset.markup !== markup) {
+    grid.innerHTML = markup;
+    grid.dataset.markup = markup;
+  }
+}
+
+/* One listener for every zone card control (cards are redrawn as data changes). */
+function bindZoneCardControls() {
+  const grid = $("zones-grid");
+  grid.addEventListener("click", event => {
+    const button = event.target.closest("button[data-action]");
+    const card = event.target.closest(".zone-card");
+    if (!button || !card) return;
+    const name = card.dataset.zone;
+    const mode = state.controller?.mode || "manual";
+    const switchOn = state.controller?.zone_switch?.[name] ?? false;
+    switch (button.dataset.action) {
+      case "mode-auto":   if (mode !== "auto") setMode(true); break;
+      case "mode-manual": if (mode !== "manual") setMode(false); break;
+      case "zone-on":     if (!switchOn) toggleZone(name, true); break;
+      case "zone-off":    if (switchOn) toggleZone(name, false); break;
+    }
+  });
+  grid.addEventListener("change", event => {
+    const select = event.target.closest('select[data-action="soil"]');
+    const card = event.target.closest(".zone-card");
+    if (!select || !card) return;
+    saveZoneSoil(card.dataset.zone, select.value);
+    select.blur();
+  });
+}
+
+/* Save a new soil type for one zone of the active garden. */
+async function saveZoneSoil(zoneName, soilType) {
+  const garden = state.gardens.find(g => g.id === state.activeGardenId);
+  if (!garden) return;
+  const zones = (garden.zones || []).map(z => ({
+    name: z.name, sheltered: Boolean(z.sheltered),
+    plant_type: z.plant_type || null,
+    soil_type: z.name === zoneName ? soilType : (z.soil_type || null),
+  }));
+  studyLog("soil_type_change", { zone: zoneName, detail: soilType });
+  try {
+    const response = await fetch(`${API_BASE}/api/gardens/${garden.id}/zones`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ zones }),
     });
-    grid.appendChild(card);
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "Could not save the soil type.");
+    renderGardenProfile(body.user);
+    if (state.sensors && state.controller) renderZoneCards();
+    showToast(`${displayZoneLabel(zoneName)} soil saved as ${soilType}`, "success");
+  } catch (error) {
+    showToast(error.message || "Could not save the soil type.", "warning");
   }
 }
 
@@ -301,7 +389,16 @@ function renderBanner() {
   const active    = controllerActive.length ? controllerActive : (d?.zones || []);
   renderGardenHero(active);
 
-  if (active.length) {
+  const reasons = state.controller?.zone_reasons || {};
+  const zoneNames = state.controller?.zones || [];
+  if (state.studyMode && zoneNames.length === 1) {
+    // One zone: the banner states the decision and its reason in plain words.
+    const zone = zoneNames[0];
+    const watering = active.includes(zone);
+    indicator.className  = "banner-indicator" + (watering ? " irrigating" : "");
+    $("banner-title").textContent = `Irrigating: ${watering ? "Yes" : "No"}`;
+    $("banner-sub").textContent   = reasons[zone] || (state.controller?.mode === "auto" ? "Auto mode — monitoring" : "Manual mode");
+  } else if (active.length) {
     indicator.className  = "banner-indicator irrigating";
     $("banner-title").textContent = `Irrigating ${active.length} zone${active.length > 1 ? "s" : ""}`;
     $("banner-sub").textContent   = [active.map(displayZoneLabel).join(", "), d?.skip_reason].filter(Boolean).join(" · ");
@@ -327,11 +424,11 @@ function renderMode() {
     pill.className        = "mode-pill auto";
     $("mode-icon").textContent  = "🤖";
     const autoHold = Number(state.controller?.auto_mode_hold_seconds_remaining) || 0;
-    $("mode-label").textContent = autoHold > 0 ? "Auto (1h hold)" : (locked ? "Auto (pinned)" : "Auto");
+    $("mode-label").textContent = state.studyMode ? "Auto" : (autoHold > 0 ? "Auto (1h hold)" : (locked ? "Auto (pinned)" : "Auto"));
   } else {
     pill.className        = "mode-pill";
     $("mode-icon").textContent  = "🔧";
-    $("mode-label").textContent = locked ? "Manual (pinned)" : "Manual";
+    $("mode-label").textContent = (locked && !state.studyMode) ? "Manual (pinned)" : "Manual";
   }
 
   // Sync both toggles without triggering change events
@@ -350,12 +447,11 @@ function renderMode() {
   if (l) l.classList.toggle("active", mode === "manual");
   if (r) r.classList.toggle("active", mode === "auto");
 
-  // All ON / All OFF — only usable in manual mode
-  const isManual = mode === "manual";
+  // All ON / All OFF switch every zone. In Auto, ON lets a zone water when the soil is dry.
   const allOn  = $("btn-all-on");
   const allOff = $("btn-all-off");
-  if (allOn)  { allOn.disabled  = !isManual; allOn.title  = isManual ? "" : "Switch to Manual mode to control zones"; }
-  if (allOff) { allOff.disabled = !isManual; allOff.title = isManual ? "" : "Switch to Manual mode to control zones"; }
+  if (allOn)  allOn.title  = mode === "auto" ? "Let every zone water when its soil is dry" : "Water every zone now";
+  if (allOff) allOff.title = "Turn every zone off";
 
   // Restore-GPS button
   const restoreBtn = $("restore-gps-mode-btn");
@@ -366,6 +462,7 @@ function renderMode() {
 
 /* ── Geo card ── */
 function renderGeoCard() {
+  if (state.studyMode) return;  // no geofence in study mode
   const dist = state.controller?.user_distance_miles;
   const mode = state.controller?.mode || "manual";
   const radius = Number(state.controller?.geofence_radius_miles) || 1;
@@ -559,7 +656,7 @@ function renderSensorSection() {
     : `£${Number(tank.water_tariff_gbp_per_m3).toFixed(4)} / m³`;
   const lastCostText = tank.last_fill_cost_gbp == null ? "Unknown — set the meter rate" : `£${Number(tank.last_fill_cost_gbp).toFixed(4)}`;
   tankCard.innerHTML = `
-    <div class="detail-card-title">🪣 Water Tank</div>
+    <div class="detail-card-title">🪣 Rainwater tank</div>
     <div class="tank-visual">
       <div class="tank-fill" style="height:${tank.level}%">
         <div class="tank-wave"></div>
@@ -569,6 +666,7 @@ function renderSensorSection() {
     <div class="detail-row"><span class="detail-key">Volume</span><span class="detail-val">${tank.litres} L / ${tank.capacity} L</span></div>
     <div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">${tank.status}</span></div>
     <div class="detail-row"><span class="detail-key">Active zones</span><span class="detail-val">${tank.active_zones}</span></div>
+    <div class="detail-row"><span class="detail-key">Watering from</span><span class="detail-val">${tank.water_source === "mains" ? "Mains" : "Rainwater tank"}</span></div>
     <div class="detail-row"><span class="detail-key">Last fill source</span><span class="detail-val">${escapeHtml(tank.last_fill_source || "Not recorded")}</span></div>
     <div class="detail-row"><span class="detail-key">Last fill volume</span><span class="detail-val">${Number(tank.last_fill_litres || 0).toFixed(1)} L</span></div>
     <div class="detail-row"><span class="detail-key">Rainwater caught</span><span class="detail-val">${Number(tank.rainwater_collected_litres || 0).toFixed(1)} L</span></div>
@@ -576,11 +674,12 @@ function renderSensorSection() {
     <div class="detail-row"><span class="detail-key">Mains rate</span><span class="detail-val">${tariffText}</span></div>
     <div class="detail-row"><span class="detail-key">Mains cost estimate this session</span><span class="detail-val">${tank.water_tariff_gbp_per_m3 == null ? "Unknown — tariff not set" : `£${Number(tank.mains_cost_gbp_total || 0).toFixed(2)}`}</span></div>
     <br/><button class="btn btn-sm btn-outline" onclick="refillTank()">↺ Top up from mains</button>`;
+
   grid.appendChild(tankCard);
 
   for (const [name, data] of orderedZoneEntries(zones)) {
     const label = displayZoneLabel(name);
-    const cl = data.moisture < 25 ? "critical" : data.moisture < 40 ? "low" : "";
+    const cl = data.moisture < 25 ? "critical" : data.moisture <= 40 ? "low" : "";
     const card = document.createElement("div");
     card.className = "detail-card";
     card.innerHTML = `
@@ -606,19 +705,20 @@ function renderZoneDetailSection() {
   for (const [name, data] of orderedZoneEntries(zones)) {
     const label = displayZoneLabel(name);
     const isOn = zoneStates[name] || false;
-    const cl   = data.moisture < 25 ? "critical" : data.moisture < 40 ? "low" : "";
+    const switchOn = state.controller.zone_switch?.[name] ?? isOn;
+    const cl   = data.moisture < 25 ? "critical" : data.moisture <= 40 ? "low" : "";
     const card = document.createElement("div");
     card.className = "detail-card";
     card.innerHTML = `
       <div class="detail-card-title">🌿 ${escapeHtml(label)}</div>
       <div class="detail-row">
-        <span class="detail-key">Irrigation</span>
+        <span class="detail-key">Zone switch</span>
         <div class="toggle-wrap">
           <label class="toggle">
-            <input type="checkbox" ${isOn ? "checked" : ""} onchange="toggleZone('${name}', this.checked)"/>
+            <input type="checkbox" ${switchOn ? "checked" : ""} data-zone-toggle="${escapeHtml(name)}"/>
             <span class="toggle-slider"></span>
           </label>
-          <span class="toggle-label">${isOn ? "ON 💧" : "OFF"}</span>
+          <span class="toggle-label">${switchOn ? "ON" : "OFF"}</span>
         </div>
       </div>
       <div class="detail-row"><span class="detail-key">Soil Moisture</span><span class="detail-val">${data.moisture}%</span></div>
@@ -627,7 +727,10 @@ function renderZoneDetailSection() {
         <div class="progress-pct">${data.moisture}%</div>
       </div>
       <div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">${data.status}</span></div>
+      <div class="detail-row"><span class="detail-key">Irrigating</span><span class="detail-val">${isOn ? "✅ Yes" : "❌ No"}</span></div>
+      <div class="detail-row"><span class="detail-key">Reason</span><span class="detail-val">${escapeHtml(zoneReason(name) || "--")}</span></div>
       <div class="detail-row"><span class="detail-key">Needs water</span><span class="detail-val">${data.needs_water ? "⚠️ Yes" : "✅ No"}</span></div>`;
+    card.querySelector("[data-zone-toggle]").addEventListener("change", event => toggleZone(name, event.target.checked));
     grid.appendChild(card);
   }
 }
@@ -714,7 +817,35 @@ function toggleAllZones(on) {
   socket.emit("all_zones_toggle", { on });
 }
 
+function chooseTankOption(choice) {
+  studyLog("tank_choice", { detail: choice === "mains" ? "Top up from mains" : "Wait for rain" });
+  fetch(`${API_BASE}/api/tank/choice`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ choice }),
+  })
+    .then(async response => {
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.error || "Could not apply that choice.");
+      if (state.sensors) state.sensors.tank = body.tank;
+      if (state.controller) {
+        state.controller.water_source = body.water_source;
+        state.controller.waiting_for_rain = body.waiting_for_rain;
+        state.controller.tank_low_prompt = false;
+      }
+      state.notifications.forEach(n => { if (n.actions) n.resolved = choice; });
+      renderNotifList();
+      renderAll();
+      showToast(choice === "mains"
+        ? "Watering from the mains while the tank is low"
+        : "Watering paused until it rains or the tank refills", "success");
+    })
+    .catch(error => showToast(error.message || "Could not apply that choice.", "warning"));
+}
+
 function refillTank() {
+  if (state.studyMode) return chooseTankOption("mains");
   fetch(`${API_BASE}/api/tank/refill`, { method: "POST", credentials: "include" })
     .then(async response => {
       const body = await response.json();
@@ -734,6 +865,7 @@ function refillTank() {
 window.toggleZone   = toggleZone;
 window.toggleAllZones = toggleAllZones;
 window.refillTank   = refillTank;
+window.chooseTankOption = chooseTankOption;
 
 // ─── Postcode lookup (browser → postcodes.io directly, CORS-safe) ────
 
@@ -788,6 +920,7 @@ function seedGardenFromGPS() {
 }
 
 function startGPS() {
+  if (state.studyMode) return;  // never ask the phone for its location in study mode
   if (!navigator.geolocation) {
     setGPSStatus(false, "Not supported");
     return;
@@ -838,7 +971,10 @@ function handleNotifications(notifications) {
     const isDupe = state.notifications.some(
       x => x.tag === n.tag && x.timestamp === n.timestamp
     );
-    if (!isDupe) state.notifications.unshift(n);
+    if (!isDupe) {
+      state.notifications.unshift(n);
+      studyLog("alert", { detail: n.message.replace(/\*\*/g, "") });
+    }
     showToast(n.message, n.level);
     sendWebPush(n);
   }
@@ -853,11 +989,14 @@ function renderNotifList() {
     list.innerHTML = `<div class="notif-empty">No notifications yet</div>`;
     return;
   }
-  list.innerHTML = state.notifications.map(n => `
+  list.innerHTML = state.notifications.map((n, index) => `
     <div class="notif-item ${n.level}">
       <div class="notif-body">
         <div class="notif-msg">${bold(n.message)}</div>
         <div class="notif-time">${new Date(n.timestamp).toLocaleTimeString()}</div>
+        ${n.actions && !n.resolved ? `<div class="notif-actions">${n.actions.map((action, i) => `
+          <button type="button" class="btn btn-sm ${i === 0 ? "btn-primary" : "btn-outline"}" data-tank-choice="${escapeHtml(action.id)}">${escapeHtml(action.label)}</button>`).join("")}</div>`
+          : n.resolved ? `<div class="notif-time">Chosen: ${n.resolved === "mains" ? "Top up from mains" : "Wait for rain"}</div>` : ""}
       </div>
     </div>`).join("");
 }
@@ -932,7 +1071,7 @@ function navigate(section) {
     dashboard: "Dashboard", zones: "Garden Zones",
     weather: "Weather", sensors: "Sensors",
     profile: "My Profile",
-    settings: "Settings", notifications: "Alerts",
+    settings: "Settings", notifications: "Alerts", study: "Study session",
   };
   $("page-title").textContent = titles[section] || section;
   if (section === "notifications") { state.notifications; updateBadge(); }
@@ -1080,6 +1219,7 @@ async function findOnboardingPostcode(row) {
 
 function setOnboardingGardenGPS(row) {
   const result = row.querySelector("[data-garden-result]");
+  if (state.studyMode) return;
   if (!navigator.geolocation) {
     result.className = "garden-result error";
     result.textContent = "GPS is not available in this browser.";
@@ -1187,12 +1327,12 @@ function renderGardenProfile(user) {
   const displayName = (user.display_name || "Garden owner").trim();
   $("profile-avatar").textContent = displayName.charAt(0).toUpperCase();
   $("profile-name").textContent = displayName;
-  $("profile-email").textContent = user.email || "Email not available";
+  $("profile-email").textContent = state.studyMode ? "Study account" : (user.email || "Email not available");
   $("profile-plant-type").textContent = user.plant_type || "Not set";
   $("profile-soil-type").textContent = user.soil_type || "Not set";
   $("profile-garden-count").textContent = `${state.gardens.length} ${state.gardens.length === 1 ? "garden" : "gardens"}`;
   $("profile-garden-heading-count").textContent = `${state.gardens.length} ${state.gardens.length === 1 ? "location" : "locations"}`;
-  $("account-avatar").textContent = (user.display_name || user.email || "A").trim().charAt(0).toUpperCase();
+  $("account-avatar").textContent = displayName.charAt(0).toUpperCase();
   renderProfileGardens();
   const wrap = $("garden-switcher-wrap");
   const select = $("active-garden-select");
@@ -1357,12 +1497,19 @@ function buildZoneEditor(container, zones) {
     const types = document.createElement("div");
     types.className = "zone-edit-types";
     types.append(plant, soil);
+    if (state.studyMode) {
+      // Study mode: one outdoor zone; only its plant and soil type can change.
+      name.readOnly = true;
+      shelter.classList.add("hidden");
+      remove.classList.add("hidden");
+    }
     row.append(name, shelter, remove, types);
     rows.appendChild(row);
     refresh();
     return name;
   };
   add.addEventListener("click", () => addRow().focus());
+  if (state.studyMode) footer.classList.add("hidden");
   (zones && zones.length ? zones : DEFAULT_ZONES).forEach(zone => addRow(zone));
   container.append(rows, footer);
 }
@@ -1503,11 +1650,19 @@ function renderProfileGardens() {
 }
 
 function launchDashboard(user) {
+  if (typeof user.study_mode === "boolean") {
+    state.studyMode = user.study_mode;
+    document.body.classList.toggle("study-mode", state.studyMode);
+  }
   $("auth-shell").classList.add("hidden");
   $("onboarding-shell").classList.add("hidden");
   document.body.classList.remove("auth-locked");
   renderGardenProfile(user);
   connectDashboardSocket();
+  if (state.studyMode) {
+    renderStudyPanel();
+    return;  // no GPS prompt, no geofence
+  }
   const gpsChoice = localStorage.getItem("gps_ok");
   if (gpsChoice === "1") {
     startGPS();
@@ -1517,7 +1672,19 @@ function launchDashboard(user) {
   }
 }
 
+async function loadConfig() {
+  try {
+    const response = await fetch(`${API_BASE}/api/config`, { credentials: "include" });
+    const body = await response.json();
+    state.studyMode = Boolean(body.study_mode);
+  } catch (_) {
+    state.studyMode = false;
+  }
+  document.body.classList.toggle("study-mode", state.studyMode);
+}
+
 async function bootstrapAccount() {
+  await loadConfig();
   try {
     const response = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
     if (response.status === 401) return showAuth();
@@ -1567,6 +1734,437 @@ async function changeActiveGarden(gardenId) {
   } catch (error) {
     showToast(error.message || "Could not switch gardens.", "warning");
   }
+}
+
+// ─── Study session: Bluetooth sensor, log and reset ─────────────
+
+/* Bluetooth sensor protocol. The Android sensor app must advertise this
+   service and expose both characteristics as Read + Notify. Each value is one
+   unsigned byte, 0–100 (%). (A 2-byte little-endian uint16, a 4-byte float32
+   or ASCII digits are also accepted.) */
+const SENSOR_BLE = Object.freeze({
+  SERVICE_UUID:       "66bcf034-28ec-4a53-a3e5-6d17c1ba9575",
+  MOISTURE_CHAR_UUID: "d3a80500-66a4-413c-8dc9-c1a2e1764d10",  // garden soil moisture, 0–100 %
+  TANK_CHAR_UUID:     "00447b6a-99b5-4690-8f6a-c3b30be31db3",  // rainwater tank level, 0–100 %
+});
+const SENSOR_RECONNECT_MAX_MS = 30000;
+
+const ble = {
+  device: null,
+  status: "disconnected",   // disconnected | connecting | connected | reconnecting
+  wantConnected: false,     // true until the facilitator presses Disconnect
+  retry: 0,
+  retryTimer: null,
+  moisture: null,
+  tank: null,
+  postTimer: null,
+};
+
+function parseSensorValue(view) {
+  if (!view || !view.byteLength) return null;
+  let value;
+  if (view.byteLength === 1) value = view.getUint8(0);
+  else if (view.byteLength === 2) value = view.getUint16(0, true);
+  else if (view.byteLength === 4) value = view.getFloat32(0, true);
+  else value = parseFloat(new TextDecoder().decode(view));
+  if (!Number.isFinite(value)) {
+    const text = parseFloat(new TextDecoder().decode(view));
+    if (!Number.isFinite(text)) return null;
+    value = text;
+  }
+  return Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
+}
+
+const SENSOR_HANDLERS = {
+  moisture: event => onSensorValue("moisture", event.target.value),
+  tank:     event => onSensorValue("tank", event.target.value),
+};
+
+function onSensorValue(kind, view) {
+  const value = parseSensorValue(view);
+  if (value == null) return;
+  ble[kind] = value;
+  studyLog("sensor_reading", kind === "moisture"
+    ? { moisture_pct: value, detail: "bluetooth moisture" }
+    : { tank_pct: value, detail: "bluetooth tank" });
+  renderSensorLink();
+  // Send the latest pair once both notifications of a burst have arrived.
+  clearTimeout(ble.postTimer);
+  ble.postTimer = setTimeout(postSensorReadings, 120);
+}
+
+async function postSensorReadings() {
+  if (ble.moisture == null && ble.tank == null) return;
+  try {
+    const response = await fetch(`${API_BASE}/api/sensors/reading`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ moisture: ble.moisture, tank: ble.tank }),
+    });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "The server did not accept the reading.");
+    state.sensors = body.sensors;
+    state.controller = { ...(state.controller || {}), ...body.controller };
+    renderAll();
+    studyLogState();
+  } catch (error) {
+    $("ble-feedback").textContent = `Reading not sent: ${error.message}`;
+  }
+}
+
+function postSensorLink(linkState) {
+  return fetch(`${API_BASE}/api/sensors/link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ state: linkState }),
+  }).catch(() => {});
+}
+
+function setSensorStatus(status, message = "") {
+  if (ble.status !== status) studyLog("sensor_link", { detail: status });
+  ble.status = status;
+  if (message) $("ble-feedback").textContent = message;
+  renderSensorLink();
+}
+
+function renderSensorLink() {
+  const labels = {
+    connected: "Sensor connected",
+    connecting: "Connecting sensor…",
+    reconnecting: "Sensor reconnecting…",
+    disconnected: "Sensor disconnected",
+  };
+  const pill = $("sensor-link-pill");
+  if (pill) {
+    pill.className = `sensor-link-pill study-only ${ble.status === "connecting" ? "reconnecting" : ble.status}`;
+    $("sensor-link-text").textContent = labels[ble.status];
+  }
+  if ($("ble-status")) {
+    $("ble-status").textContent = labels[ble.status];
+    $("ble-moisture").textContent = ble.moisture == null ? "--" : `${ble.moisture}%`;
+    $("ble-tank").textContent = ble.tank == null ? "--" : `${ble.tank}%`;
+    $("ble-connect-btn").disabled = ble.wantConnected;
+    $("ble-disconnect-btn").disabled = !ble.wantConnected;
+  }
+}
+
+async function openSensorLink() {
+  setSensorStatus(ble.retry ? "reconnecting" : "connecting");
+  const server = await ble.device.gatt.connect();
+  const service = await server.getPrimaryService(SENSOR_BLE.SERVICE_UUID);
+  for (const [kind, uuid] of [["moisture", SENSOR_BLE.MOISTURE_CHAR_UUID], ["tank", SENSOR_BLE.TANK_CHAR_UUID]]) {
+    const characteristic = await service.getCharacteristic(uuid);
+    characteristic.removeEventListener("characteristicvaluechanged", SENSOR_HANDLERS[kind]);
+    characteristic.addEventListener("characteristicvaluechanged", SENSOR_HANDLERS[kind]);
+    await characteristic.startNotifications();
+    try { onSensorValue(kind, await characteristic.readValue()); } catch (_) { /* notify-only is fine */ }
+  }
+  ble.retry = 0;
+  setSensorStatus("connected", `Connected to ${ble.device.name || "the garden sensor"}.`);
+  postSensorLink("connected");
+}
+
+function scheduleSensorReconnect() {
+  clearTimeout(ble.retryTimer);
+  if (!ble.wantConnected || !ble.device) return;
+  const delay = Math.min(SENSOR_RECONNECT_MAX_MS, 1000 * 2 ** ble.retry);
+  ble.retry += 1;
+  setSensorStatus("reconnecting", `Link lost. Trying again in ${Math.round(delay / 1000)} s…`);
+  ble.retryTimer = setTimeout(async () => {
+    if (!ble.wantConnected) return;
+    try {
+      await openSensorLink();
+    } catch (_) {
+      scheduleSensorReconnect();
+    }
+  }, delay);
+}
+
+function onSensorDisconnected() {
+  if (!ble.wantConnected) {
+    setSensorStatus("disconnected");
+    return;
+  }
+  postSensorLink("reconnecting");  // readings stay fixed while the link is down
+  scheduleSensorReconnect();
+}
+
+async function connectSensor() {
+  if (!navigator.bluetooth) {
+    $("ble-feedback").textContent = "This browser cannot use Bluetooth. Open Irrigate in Chrome on the Android phone.";
+    return;
+  }
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SENSOR_BLE.SERVICE_UUID] }] });
+  } catch (error) {
+    $("ble-feedback").textContent = error.name === "NotFoundError"
+      ? "No sensor chosen. Make sure the sensor app is advertising, then try again."
+      : `Could not open Bluetooth: ${error.message}`;
+    return;
+  }
+  if (ble.device && ble.device !== device) {
+    ble.device.removeEventListener("gattserverdisconnected", onSensorDisconnected);
+  }
+  ble.device = device;
+  ble.wantConnected = true;
+  ble.retry = 0;
+  device.removeEventListener("gattserverdisconnected", onSensorDisconnected);
+  device.addEventListener("gattserverdisconnected", onSensorDisconnected);
+  try {
+    await openSensorLink();
+  } catch (error) {
+    $("ble-feedback").textContent = `Could not connect yet (${error.message}). Retrying…`;
+    scheduleSensorReconnect();
+  }
+}
+
+function disconnectSensor() {
+  ble.wantConnected = false;
+  clearTimeout(ble.retryTimer);
+  if (ble.device?.gatt?.connected) ble.device.gatt.disconnect();
+  setSensorStatus("disconnected", "Sensor disconnected. Readings fall back to the built-in estimate.");
+  postSensorLink("disconnected");
+}
+
+/* ── Session log: kept on this phone only (localStorage), exported as CSV ── */
+const STUDY_LOG_KEY = "irrigate_study_log_v1";
+const STUDY_SESSION_KEY = "irrigate_study_session_v1";
+const STUDY_LOG_COLUMNS = [
+  "timestamp", "participant", "event", "zone", "mode", "zone_switch", "irrigating",
+  "moisture_pct", "tank_pct", "water_source", "reason",
+  "temperature_c", "wind_ms", "raining_now", "rain_next_24h", "rain_mm_24h", "uv_index", "conditions",
+  "detail",
+];
+let _lastStateKey = "";
+let _lastWeatherKey = "";
+
+function studySession() {
+  try { return JSON.parse(localStorage.getItem(STUDY_SESSION_KEY)) || null; } catch (_) { return null; }
+}
+
+function saveStudySession(session) {
+  if (session) localStorage.setItem(STUDY_SESSION_KEY, JSON.stringify(session));
+  else localStorage.removeItem(STUDY_SESSION_KEY);
+}
+
+function studyEntries() {
+  try { return JSON.parse(localStorage.getItem(STUDY_LOG_KEY)) || []; } catch (_) { return []; }
+}
+
+function weatherFields() {
+  const w = state.weather || {};
+  if (w.available === false) return { conditions: "weather unavailable" };
+  return {
+    temperature_c: w.temperature,
+    wind_ms: w.wind_speed,
+    raining_now: w.is_rainy,
+    rain_next_24h: w.rain_next_24h,
+    rain_mm_24h: w.precipitation_mm_24h,
+    uv_index: w.uvi,
+    conditions: w.weather_desc || w.weather_main,
+  };
+}
+
+function studyLog(event, fields = {}) {
+  if (!state.studyMode) return;
+  const session = studySession();
+  if (!session?.participant) return;
+  const entries = studyEntries();
+  entries.push({ timestamp: new Date().toISOString(), participant: session.participant, event, ...fields });
+  try {
+    localStorage.setItem(STUDY_LOG_KEY, JSON.stringify(entries));
+  } catch (_) {
+    showToast("The session log is full. Download it now.", "warning");
+    return;
+  }
+  if (session.exported) saveStudySession({ ...session, exported: false });
+  const count = $("study-log-count");
+  if (count) count.textContent = String(entries.length);
+}
+
+/* Log a "decision" row whenever the zone state or its reason changes, and a
+   "weather" row whenever a new weather observation arrives. */
+function studyLogState() {
+  if (!state.studyMode || !state.controller || !state.sensors) return;
+  const ctl = state.controller;
+  const tank = state.sensors.tank || {};
+  for (const zone of ctl.zones || []) {
+    const row = {
+      zone,
+      mode: ctl.mode,
+      zone_switch: ctl.zone_switch?.[zone] ? "ON" : "OFF",
+      irrigating: ctl.zone_states?.[zone] ? "Yes" : "No",
+      moisture_pct: state.sensors.zones?.[zone]?.moisture,
+      tank_pct: tank.level,
+      water_source: ctl.water_source || tank.water_source,
+      reason: ctl.zone_reasons?.[zone] || "",
+    };
+    const key = JSON.stringify(row);
+    if (key !== _lastStateKey) {
+      _lastStateKey = key;
+      studyLog("decision", { ...row, ...weatherFields() });
+    }
+  }
+  const w = state.weather;
+  if (w) {
+    const weatherKey = JSON.stringify([w.timestamp, w.available, w.uvi, w.rain_next_24h, w.precipitation_mm_24h]);
+    if (weatherKey !== _lastWeatherKey) {
+      _lastWeatherKey = weatherKey;
+      studyLog("weather", weatherFields());
+    }
+  }
+}
+
+function csvCell(value) {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadStudyLog() {
+  const entries = studyEntries();
+  const session = studySession();
+  const feedback = $("study-log-feedback");
+  if (!entries.length) {
+    feedback.textContent = "The log is empty.";
+    return false;
+  }
+  const csv = [STUDY_LOG_COLUMNS.join(",")]
+    .concat(entries.map(entry => STUDY_LOG_COLUMNS.map(column => csvCell(entry[column])).join(",")))
+    .join("\r\n");
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  const participant = (session?.participant || entries[0].participant || "session").replace(/[^A-Za-z0-9_-]/g, "");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  link.download = `irrigate-study-${participant}-${stamp}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => { URL.revokeObjectURL(link.href); link.remove(); }, 1000);
+  if (session) saveStudySession({ ...session, exported: true });
+  feedback.textContent = `Downloaded ${entries.length} entries as ${link.download}.`;
+  return true;
+}
+
+function clearStudyLog(endSession = true) {
+  localStorage.removeItem(STUDY_LOG_KEY);
+  if (endSession) saveStudySession(null);
+  _lastStateKey = "";
+  _lastWeatherKey = "";
+  renderStudyPanel();
+}
+
+function startStudySession(code) {
+  const participant = String(code || "").trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{1,12}$/.test(participant)) {
+    $("study-log-feedback").textContent = "Use a participant code like P01 (letters and numbers only).";
+    return false;
+  }
+  const session = studySession();
+  if (studyEntries().length && !session?.exported) {
+    $("study-log-feedback").textContent = `Download or clear the log for ${session?.participant || "the last session"} first.`;
+    return false;
+  }
+  clearStudyLog(false);
+  saveStudySession({ participant, started: new Date().toISOString(), exported: false });
+  studyLog("session_start", { detail: `participant ${participant}` });
+  studyLogState();
+  $("study-log-feedback").textContent = `Logging for ${participant}.`;
+  renderStudyPanel();
+  return true;
+}
+
+function nextParticipantCode(code) {
+  const match = /^(.*?)(\d+)$/.exec(code || "");
+  if (!match) return "";
+  const next = String(Number(match[2]) + 1).padStart(match[2].length, "0");
+  return `${match[1]}${next}`;
+}
+
+async function resetForNextParticipant() {
+  const feedback = $("study-reset-feedback");
+  const session = studySession();
+  const entries = studyEntries();
+  if (entries.length && !session?.exported) {
+    if (confirm(`The log for ${session?.participant || "this session"} has ${entries.length} entries that are not downloaded yet. Download it before resetting?`)) {
+      downloadStudyLog();
+    } else if (!confirm("Reset without downloading? The log on this phone will be deleted.")) {
+      return;
+    }
+  }
+  feedback.textContent = "Resetting…";
+  try {
+    const response = await fetch(`${API_BASE}/api/study/reset`, { method: "POST", credentials: "include" });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "Could not reset.");
+    renderGardenProfile(body.user);
+    state.controller = body.controller;
+    state.sensors = body.sensors;
+    state.modeLocked = body.controller.mode_locked || false;
+    state.notifications = [];
+    renderNotifList();
+    updateBadge();
+    renderAll();
+    clearStudyLog(true);
+    const next = nextParticipantCode(session?.participant);
+    if (next && startStudySession(next)) {
+      $("participant-code").value = next;
+      feedback.textContent = `Reset done. A new log has started for ${next}.`;
+    } else {
+      feedback.textContent = "Reset done. Enter the next participant code to start a new log.";
+    }
+    navigate("dashboard");
+    showToast("Ready for the next participant", "success");
+  } catch (error) {
+    feedback.textContent = error.message || "Could not reset.";
+  }
+}
+
+function renderStudyPanel() {
+  if (!$("study-participant")) return;
+  const session = studySession();
+  $("study-participant").textContent = session?.participant || "None";
+  $("study-log-count").textContent = String(studyEntries().length);
+  if (session?.participant && !$("participant-code").value) $("participant-code").value = session.participant;
+  renderSensorLink();
+}
+
+function bindStudyControls() {
+  $("study-session-form").addEventListener("submit", event => {
+    event.preventDefault();
+    startStudySession($("participant-code").value);
+  });
+  $("ble-connect-btn").addEventListener("click", connectSensor);
+  $("ble-disconnect-btn").addEventListener("click", disconnectSensor);
+  $("sensor-link-pill").addEventListener("click", () => navigate("study"));
+  $("study-download-btn").addEventListener("click", () => {
+    if (downloadStudyLog() && confirm("Did the CSV file save? Clear the log from this phone now?")) {
+      clearStudyLog(true);
+      $("participant-code").value = "";
+      $("study-log-feedback").textContent = "Log downloaded and cleared from this phone.";
+    }
+  });
+  $("study-clear-btn").addEventListener("click", () => {
+    const session = studySession();
+    const unsaved = studyEntries().length && !session?.exported;
+    if (confirm(unsaved ? "This log has not been downloaded. Delete it anyway?" : "Clear the log from this phone?")) {
+      clearStudyLog(true);
+      $("participant-code").value = "";
+      $("study-log-feedback").textContent = "Log cleared.";
+    }
+  });
+  $("study-reset-btn").addEventListener("click", resetForNextParticipant);
+
+  // Log every button press (labels only; never what is typed into a field).
+  document.addEventListener("click", event => {
+    const el = event.target.closest("button, a.nav-item, input[type=checkbox]");
+    if (!el || el.closest("#auth-shell, #onboarding-shell")) return;
+    const label = (el.textContent || el.getAttribute("aria-label") || el.title || "").trim().replace(/\s+/g, " ").slice(0, 60);
+    const id = el.dataset.action || el.dataset.section || el.dataset.tankChoice || el.id || "";
+    studyLog("button", { detail: [label, id && `(${id})`].filter(Boolean).join(" ") });
+  }, true);
 }
 
 // ─── Boot ────────────────────────────────────────
@@ -1633,6 +2231,16 @@ document.addEventListener("DOMContentLoaded", () => {
     renderNotifList();
     updateBadge();
   });
+
+  // Low-tank choices (tank card and alert list)
+  document.addEventListener("click", event => {
+    const button = event.target.closest("[data-tank-choice]");
+    if (button) chooseTankOption(button.dataset.tankChoice);
+  });
+
+  // Study session (facilitator)
+  bindStudyControls();
+  bindZoneCardControls();
 
   // ── Location tabs ──
   $$(".loc-tab").forEach(tab => {
