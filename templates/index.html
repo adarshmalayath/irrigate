@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🌿 Irrigate — Smart Garden</title>
-  <link rel="stylesheet" href="static/css/style.css?v=study-11" />
+  <link rel="stylesheet" href="static/css/style.css?v=study-12" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
@@ -132,7 +132,7 @@
     <div class="topbar-title" id="page-title">Dashboard</div>
     <div class="topbar-actions">
       <div class="connection-dot" id="conn-dot" title="Disconnected"></div>
-      <button class="sensor-link-pill study-only" id="sensor-link-pill" type="button" title="Bluetooth sensor" aria-live="polite"><span class="sensor-link-dot"></span><span id="sensor-link-text">Sensor disconnected</span></button>
+      <button class="sensor-link-pill" id="sensor-link-pill" type="button" title="Bluetooth sensor" aria-label="Bluetooth sensor: disconnected. Open sensor settings"><span class="sensor-link-dot"></span><span id="sensor-link-text">Sensor disconnected</span></button>
       <label class="garden-switcher hidden" id="garden-switcher-wrap"><span>Garden</span><select id="active-garden-select" aria-label="Active garden"></select></label>
       <button class="btn btn-sm btn-ghost topbar-alerts" id="alerts-btn" type="button" title="Open alerts" aria-label="Open alerts">
         <span aria-hidden="true">🔔</span>
@@ -394,7 +394,8 @@
   <!-- ── SETTINGS ── -->
   <section class="section" id="section-settings">
     <h2 class="section-heading">Settings</h2>
-    <div class="settings-grid">
+    <div class="settings-grid" id="settings-grid">
+      <!-- Full app: the Bluetooth sensor card (#ble-card) is moved here from Study session. -->
 
       <!-- Irrigation Mode card -->
       <div class="settings-card">
@@ -587,9 +588,12 @@
           <div class="loc-info-row"><span class="loc-info-key">Log entries</span><span class="loc-info-val" id="study-log-count">0</span></div>
         </div>
       </div>
-      <div class="settings-card">
+      <div class="settings-card" id="ble-card">
         <div class="settings-card-title">📶 Bluetooth sensor</div>
-        <p class="settings-desc">Press Connect sensor before the session and pick the garden sensor. If the link drops, the page reconnects to the same sensor by itself.</p>
+        <p class="settings-desc study-only">Press Connect sensor before the session and pick the garden sensor. If the link drops, the page reconnects to the same sensor by itself.</p>
+        <p class="settings-desc full-only">Connect the Irrigate sensor app to send real soil moisture and tank readings. While it is connected the built-in estimate pauses. Needs Chrome on Android, with Bluetooth on.</p>
+        <label class="zone-name-field full-only">Sensor zone (moisture goes to this zone)
+          <select class="loc-input" id="ble-zone"></select></label>
         <div class="loc-info-grid">
           <div class="loc-info-row"><span class="loc-info-key">Status</span><span class="loc-info-val" id="ble-status">Sensor disconnected</span></div>
           <div class="loc-info-row"><span class="loc-info-key">Garden moisture</span><span class="loc-info-val" id="ble-moisture">--</span></div>
@@ -649,6 +653,6 @@
 <!-- Tank details popover, shared by the dashboard tank card and the Sensors page -->
 <div class="info-popover" id="tank-info-popover" role="tooltip" hidden></div>
 
-<script src="static/js/app.js?v=study-11"></script>
+<script src="static/js/app.js?v=study-12"></script>
 </body>
 </html>

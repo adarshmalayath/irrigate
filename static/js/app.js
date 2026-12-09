@@ -1497,6 +1497,7 @@ function renderGardenProfile(user) {
   renderSettingsSection();
   renderSettingsZones();
   renderAddGardenHosts();
+  renderSensorZoneOptions();   // sensor zone picker follows the garden in use
 }
 
 function displayZoneLabel(zoneId) {
@@ -2262,6 +2263,7 @@ function launchDashboard(user) {
   $("onboarding-shell").classList.add("hidden");
   document.body.classList.remove("auth-locked");
   renderGardenProfile(user);
+  placeSensorCard();
   connectDashboardSocket();
   if (state.studyMode) {
     renderStudyPanel();
@@ -2404,7 +2406,8 @@ async function postSensorReadings() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ moisture: ble.moisture, tank: ble.tank }),
+      body: JSON.stringify({ moisture: ble.moisture, tank: ble.tank,
+                             zone: state.studyMode ? undefined : ($("ble-zone")?.value || undefined) }),
     });
     const body = await response.json();
     if (!response.ok || !body.ok) throw new Error(body.error || "The server did not accept the reading.");
@@ -2440,18 +2443,60 @@ function renderSensorLink() {
     reconnecting: "Sensor reconnecting…",
     disconnected: "Sensor disconnected",
   };
+  // Full app only: say up front when this browser has no Web Bluetooth (iPhone,
+  // Safari, Firefox). Study mode keeps its original behaviour.
+  const unsupported = !state.studyMode && !navigator.bluetooth;
+  const label = unsupported ? "Sensor not supported here" : labels[ble.status];
   const pill = $("sensor-link-pill");
   if (pill) {
-    pill.className = `sensor-link-pill study-only ${ble.status === "connecting" ? "reconnecting" : ble.status}`;
-    $("sensor-link-text").textContent = labels[ble.status];
+    pill.className = `sensor-link-pill ${unsupported ? "unsupported" : ble.status === "connecting" ? "reconnecting" : ble.status}`;
+    $("sensor-link-text").textContent = label;
+    pill.setAttribute("aria-label", `Bluetooth sensor: ${label}. Open sensor settings`);
+    pill.title = label;
   }
+  renderSensorZoneOptions();
   if ($("ble-status")) {
-    $("ble-status").textContent = labels[ble.status];
+    $("ble-status").textContent = label;
+    if (unsupported && !$("ble-feedback").textContent) {
+      $("ble-feedback").textContent = "This browser can’t use Bluetooth. Open Irrigate in Chrome on an Android phone, with Bluetooth on.";
+    }
     $("ble-moisture").textContent = ble.moisture == null ? "--" : `${ble.moisture}%`;
     $("ble-tank").textContent = ble.tank == null ? "--" : `${ble.tank}%`;
-    $("ble-connect-btn").disabled = ble.wantConnected;
+    $("ble-connect-btn").disabled = ble.wantConnected || unsupported;
     $("ble-disconnect-btn").disabled = !ble.wantConnected;
   }
+}
+
+/* Full app: which zone the sensor's moisture reading belongs to (active garden). */
+function renderSensorZoneOptions() {
+  const select = $("ble-zone");
+  if (!select || state.studyMode) return;
+  const garden = state.gardens?.find(g => g.id === state.activeGardenId);
+  const names = (garden?.zones || []).map(z => z.name);
+  const current = select.value;
+  if ([...select.options].map(o => o.value).join("\n") !== names.join("\n")) {
+    select.replaceChildren(...names.map(n => new Option(n, n)));
+  }
+  select.value = names.includes(current) ? current : (names[0] || "");
+}
+
+/* Put the Bluetooth sensor card where this mode shows it: Study session (study
+   mode) or Settings (full app). There is one card, so the sensor code is shared. */
+function placeSensorCard() {
+  const card = $("ble-card");
+  if (!card) return;
+  if (state.studyMode) {
+    const logCard = $("study-download-btn")?.closest(".settings-card");
+    if (logCard && card.nextElementSibling !== logCard) logCard.before(card);
+  } else if (card.parentElement !== $("settings-grid")) {
+    $("settings-grid").prepend(card);
+  }
+  renderSensorLink();
+}
+
+function openSensorSettings() {
+  navigate(state.studyMode ? "study" : "settings");
+  $("ble-card")?.scrollIntoView({ block: "start" });
 }
 
 async function openSensorLink() {
@@ -2742,7 +2787,8 @@ function bindStudyControls() {
   });
   $("ble-connect-btn").addEventListener("click", connectSensor);
   $("ble-disconnect-btn").addEventListener("click", disconnectSensor);
-  $("sensor-link-pill").addEventListener("click", () => navigate("study"));
+  $("sensor-link-pill").addEventListener("click", openSensorSettings);
+  $("ble-zone").addEventListener("change", () => { if (ble.status === "connected") postSensorReadings(); });
   $("study-download-btn").addEventListener("click", () => {
     if (downloadStudyLog() && confirm("Did the CSV file save? Clear the log from this phone now?")) {
       clearStudyLog(true);

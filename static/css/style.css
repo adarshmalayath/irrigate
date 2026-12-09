@@ -1102,3 +1102,12 @@ body.menu-open { overflow: hidden; }
 .add-garden-form .garden-result:empty, .add-garden-form .loc-feedback:empty { display: none; }
 .add-garden-form .zone-edit-count { margin-left: 6px; font-weight: 500; color: var(--text-muted); font-size: .74rem; }
 .add-garden-form .garden-result { text-align: left; font-size: .76rem; }
+
+/* Bluetooth sensor pill in the full app; phone: dot only (status in its label) */
+.sensor-link-pill.unsupported { color: var(--text-muted); }
+.sensor-link-pill.unsupported .sensor-link-dot { background: var(--text-muted); }
+#ble-card .zone-name-field { margin-top: 10px; }
+@media (max-width: 520px) {
+  body:not(.study-mode) .sensor-link-pill { padding: 6px; }
+  body:not(.study-mode) .sensor-link-pill #sensor-link-text { display: none; }
+}
