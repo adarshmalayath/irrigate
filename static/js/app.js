@@ -2407,7 +2407,7 @@ async function postSensorReadings() {
       headers: { "Content-Type": "application/json" },
       credentials: "include",
       body: JSON.stringify({ moisture: ble.moisture, tank: ble.tank,
-                             zone: state.studyMode ? undefined : ($("ble-zone")?.value || undefined) }),
+                             zone: state.studyMode ? undefined : ($("ble-zone")?.value || "all") }),
     });
     const body = await response.json();
     if (!response.ok || !body.ok) throw new Error(body.error || "The server did not accept the reading.");
@@ -2467,17 +2467,26 @@ function renderSensorLink() {
   }
 }
 
-/* Full app: which zone the sensor's moisture reading belongs to (active garden). */
+/* Full app: where the sensor's moisture reading goes. "All zones" (the default)
+   gives every zone of the garden in use the same value; or pick one zone. */
 function renderSensorZoneOptions() {
   const select = $("ble-zone");
   if (!select || state.studyMode) return;
   const garden = state.gardens?.find(g => g.id === state.activeGardenId);
   const names = (garden?.zones || []).map(z => z.name);
-  const current = select.value;
-  if ([...select.options].map(o => o.value).join("\n") !== names.join("\n")) {
-    select.replaceChildren(...names.map(n => new Option(n, n)));
+  const values = ["all", ...names];
+  const current = select.value || "all";
+  const changed = [...select.options].map(o => o.value).join("\n") !== values.join("\n");
+  if (changed) {
+    select.replaceChildren(new Option(`All zones (${names.length})`, "all"), ...names.map(n => new Option(n, n)));
   }
-  select.value = names.includes(current) ? current : (names[0] || "");
+  select.value = values.includes(current) ? current : "all";
+  // Garden switched or zones added/removed while connected: send the latest
+  // reading again so the new zone list gets it straight away.
+  if (changed && ble.status === "connected") {
+    clearTimeout(ble.postTimer);
+    ble.postTimer = setTimeout(postSensorReadings, 150);
+  }
 }
 
 /* Put the Bluetooth sensor card where this mode shows it: Study session (study

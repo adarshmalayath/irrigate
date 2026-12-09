@@ -754,7 +754,9 @@ def _reading(value):
 @app.route("/api/sensors/reading", methods=["POST"])
 @login_required
 def api_sensor_reading():
-    """Readings from the Bluetooth sensor: {"moisture": 0-100, "tank": 0-100}.
+    """Readings from the Bluetooth sensor: {"moisture": 0-100, "tank": 0-100,
+    "zone": "all" | "<zone name>"}. Moisture goes to every zone of the garden in
+    use ("all", or no zone) or to the named zone; the tank level is shared.
     While the sensor is connected the values change only when it sends new ones."""
     data = request.get_json(silent=True) or {}
     try:
@@ -764,8 +766,12 @@ def api_sensor_reading():
         return jsonify({"ok": False, "error": "Readings must be numbers from 0 to 100."}), 400
     if moisture is None and tank is None:
         return jsonify({"ok": False, "error": "Send a moisture or tank reading."}), 400
+    zone = data.get("zone")
+    if zone is None or zone == "all":
+        zone = None                                  # every zone of the garden in use
+    elif not isinstance(zone, str) or zone not in controller.zones:
+        return jsonify({"ok": False, "error": "Choose all zones or one of this garden's zones."}), 400
     sensor_hub.set_external(True)
-    zone = data.get("zone") if isinstance(data.get("zone"), str) else None
     sensor_hub.set_readings(moisture=moisture, tank=tank, zone=zone)
     payload = _run_cycle_safely()
     return jsonify({"ok": True, "sensors": sensor_hub.get_snapshot(),
